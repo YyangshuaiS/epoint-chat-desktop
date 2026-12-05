@@ -1,0 +1,317 @@
+/**
+ * Main ↔ Renderer IPC 分发与实时事件推送。
+ */
+import { randomUUID } from 'node:crypto';
+import { ipcMain, dialog, shell, BrowserWindow } from 'electron';
+import type { DesktopRuntime } from './bootstrap.js';
+import { openCodeLocation } from './ide-opener.js';
+import { inspectPatch, applyPatch, revertPatch } from './patch-service.js';
+
+export function registerIpc({
+  runtime,
+  getWindow
+}: {
+  runtime: DesktopRuntime;
+  getWindow: () => BrowserWindow | null;
+}) {
+  const desktopHandlers: Record<string, (args: Record<string, unknown>) => Promise<unknown> | unknown> = {
+    'llm.getStatus': () => runtime.llm.getApiKeyStatus(),
+    'llm.saveApiKey': (args) => runtime.llm.saveApiKey(String(args.apiKey || '')),
+    'llm.clearApiKey': () => runtime.llm.clearApiKey(),
+    'llm.probe': (args) =>
+      runtime.llm.probe({
+        prompt: args.prompt ? String(args.prompt) : undefined,
+        baseUrl: args.baseUrl ? String(args.baseUrl) : undefined,
+        model: args.model ? String(args.model) : undefined,
+        apiKey: args.apiKey ? String(args.apiKey) : undefined
+      }),
+    'llm.listModels': (args) =>
+      runtime.llm.listRemoteModels({
+        baseUrl: args.baseUrl ? String(args.baseUrl) : undefined,
+        apiKey: args.apiKey ? String(args.apiKey) : undefined
+      }),
+
+    /** 覆盖 core/routes.js 中的 llmCatalog，返回 DeepSeek 官方模型目录。 */
+    llmCatalog: () => ({
+      ok: true,
+      groups: [
+        {
+          id: 'deepseek',
+          name: 'DeepSeek 官方 API',
+          models: [
+            {
+              id: 'deepseek-chat',
+              name: 'deepseek-chat（日常分流与通用处理）',
+              efforts: [
+                { id: 'none', name: '不推理' },
+                { id: 'low', name: '默认' }
+              ]
+            },
+            {
+              id: 'deepseek-reasoner',
+              name: 'deepseek-reasoner（深度排查与复杂推理）',
+              efforts: [
+                { id: 'low', name: '低推理' },
+                { id: 'medium', name: '中推理' },
+                { id: 'high', name: '高推理' }
+              ]
+            }
+          ]
+        }
+      ],
+      failures: [],
+      default: runtime.llm.selection(),
+      fetchedAt: Date.now()
+    }),
+
+    'dialog.pickDirectory': async (args) => {
+      const win = getWindow();
+      const result = await dialog.showOpenDialog(win || undefined, {
+        title: String(args.title || '选择目录'),
+        defaultPath: args.defaultPath ? String(args.defaultPath) : undefined,
+        properties: ['openDirectory']
+      });
+      if (result.canceled || !result.filePaths.length) return { canceled: true, path: '' };
+      return { canceled: false, path: result.filePaths[0] };
+    },
+
+    'dialog.pickFile': async (args) => {
+      const win = getWindow();
+      const result = await dialog.showOpenDialog(win || undefined, {
+        title: String(args.title || '选择文件'),
+        defaultPath: args.defaultPath ? String(args.defaultPath) : undefined,
+        properties: ['openFile'],
+        filters: [{ name: '可执行文件', extensions: ['exe', 'cmd', 'bat'] }, { name: '所有文件', extensions: ['*'] }]
+      });
+      if (result.canceled || !result.filePaths.length) return { canceled: true, path: '' };
+      return { canceled: false, path: result.filePaths[0] };
+    },
+
+    'desktop.openExternal': async (args) => {
+      const target = String(args.target || '').trim();
+      if (!target) throw new Error('目标路径或链接不能为空');
+      if (/^https?:\/\//i.test(target) || /^vscode:\/\//i.test(target)) {
+        await shell.openExternal(target);
+        return { ok: true };
+      }
+      const err = await shell.openPath(target);
+      if (err) throw new Error(err);
+      return { ok: true };
+    },
+
+    'shell.showItemInFolder': (args) => {
+      const target = String(args.path || '').trim();
+      if (!target) throw new Error('文件路径不能为空');
+      shell.showItemInFolder(target);
+      return { ok: true };
+    },
+
+    'todo.setPin': (args) => {
+      const todoId = String(args.todoId || '').trim();
+      if (!todoId) throw new Error('缺少 todoId');
+      const pinned = args.pinned ? 1 : 0;
+      runtime.store.run('UPDATE todos SET is_pinned = ? WHERE id = ?', pinned, todoId);
+      runtime.emit('item:updated', { todoId, pinned: Boolean(pinned) });
+      return { ok: true, todoId, pinned: Boolean(pinned) };
+    },
+
+    'todo.setDue': (args) => {
+      const todoId = String(args.todoId || '').trim();
+      if (!todoId) throw new Error('缺少 todoId');
+      const dueAt = Number(args.dueAt) || 0;
+      runtime.store.run('UPDATE todos SET due_at = ? WHERE id = ?', dueAt, todoId);
+      runtime.emit('item:updated', { todoId, dueAt });
+      return { ok: true, todoId, dueAt };
+    },
+
+    'invest.flushDebounce': async (args) => {
+      const todoId = String(args.todoId || '').trim();
+      if (!todoId) throw new Error('缺少 todoId');
+      return runtime.investigator.flushDebounce(todoId);
+    },
+
+    'ide.openLocation': (args) =>
+      openCodeLocation({
+        config: runtime.config,
+        projectId: args.projectId ? String(args.projectId) : undefined,
+        relativePath: String(args.relativePath || ''),
+        line: args.line ? Number(args.line) : undefined,
+        ide: args.ide ? (String(args.ide) as any) : undefined
+      }),
+
+    'patch.inspect': (args) =>
+      inspectPatch(args.clientDir ? String(args.clientDir) : String(runtime.config.clientDir || '')),
+
+    'patch.apply': (args) =>
+      applyPatch({
+        configuredDir: args.clientDir ? String(args.clientDir) : String(runtime.config.clientDir || ''),
+        dryRun: Boolean(args.dryRun),
+        force: Boolean(args.force)
+      }),
+
+    'patch.revert': (args) =>
+      revertPatch(args.clientDir ? String(args.clientDir) : String(runtime.config.clientDir || '')),
+
+    'conversation.bindProject': (args) => {
+      const conversationId = String(args.conversationId || '').trim();
+      const projectId = String(args.projectId || '').trim();
+      if (!conversationId) throw new Error('缺少 conversationId');
+      runtime.store.run('UPDATE conversations SET pinned_project_id = ? WHERE id = ?', projectId, conversationId);
+      if (projectId) {
+        runtime.store.run(
+          "UPDATE todos SET project_id = ?, project_source = 'pinned', project_member = '' WHERE conversation_id = ? AND status IN ('open','waiting','snoozed')",
+          projectId,
+          conversationId
+        );
+      } else {
+        runtime.store.run(
+          "UPDATE todos SET project_source = '' WHERE conversation_id = ? AND project_source = 'pinned'",
+          conversationId
+        );
+      }
+      runtime.store.run(
+        'INSERT INTO audit (id, action, target, payload, result, operator, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        randomUUID(),
+        'conversation.bindProject',
+        conversationId,
+        JSON.stringify({ projectId }),
+        'ok',
+        'user',
+        Date.now()
+      );
+      runtime.emit('item:updated', { conversationId, projectId });
+      return { ok: true, conversationId, projectId };
+    },
+
+    'report.adoptConclusion': (args) => {
+      const todoId = String(args.todoId || '').trim();
+      if (!todoId) throw new Error('缺少 todoId');
+      const todo = runtime.store.get('SELECT * FROM todos WHERE id = ?', todoId);
+      if (!todo) throw new Error('事项不存在');
+      const caseRow = runtime.store.get('SELECT * FROM cases WHERE todo_id = ? ORDER BY created_at DESC LIMIT 1', todoId);
+      let conclusion: { problem?: string; cause?: string; solution?: string } | null = null;
+      try {
+        conclusion = caseRow?.conclusion_json ? JSON.parse(String(caseRow.conclusion_json)) : null;
+      } catch {
+        conclusion = null;
+      }
+      if (!conclusion) throw new Error('该事项尚未生成排查结论');
+
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const day = String(args.day || `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`);
+      let report = runtime.store.get(
+        'SELECT * FROM task_reports WHERE from_date <= ? AND to_date >= ? ORDER BY created_at DESC LIMIT 1',
+        day,
+        day
+      );
+      let reportId = report ? String(report.id) : '';
+      if (!reportId) {
+        reportId = randomUUID();
+        runtime.store.run(
+          'INSERT INTO task_reports (id, from_date, to_date, params_json, status, version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          reportId,
+          day,
+          day,
+          JSON.stringify({ perDay: Number(runtime.config.perDayTasks) || 5, includeWeekend: true, adopted: true }),
+          'draft',
+          1,
+          Date.now()
+        );
+      }
+
+      const maxRow = runtime.store.get(
+        'SELECT COALESCE(MAX(seq), 0) AS maxSeq FROM task_items WHERE report_id = ? AND day = ?',
+        reportId,
+        day
+      );
+      const seq = Number(maxRow?.maxSeq || 0) + 1;
+      const msgRows = runtime.store.all(
+        "SELECT message_uid FROM todo_messages WHERE todo_id = ? AND relation <> 'context' LIMIT 10",
+        todoId
+      );
+      const uids = msgRows.map((r: { message_uid: string }) => String(r.message_uid)).filter(Boolean);
+      const title = String(todo.title || '排查事项').slice(0, 30);
+      const content = [conclusion.problem, conclusion.cause, conclusion.solution].filter(Boolean).join('；').slice(0, 220);
+
+      runtime.store.run(
+        'INSERT INTO task_items (id, report_id, day, seq, title, content, source_msg_uids, edited) VALUES (?, ?, ?, ?, ?, ?, ?, 1)',
+        randomUUID(),
+        reportId,
+        day,
+        seq,
+        title,
+        content,
+        JSON.stringify({ v: 1, uids })
+      );
+      runtime.store.run(
+        'INSERT INTO audit (id, action, target, payload, result, operator, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        randomUUID(),
+        'report.adoptConclusion',
+        todoId,
+        JSON.stringify({ reportId, day, title }),
+        'ok',
+        'user',
+        Date.now()
+      );
+      return { ok: true, reportId, day, title };
+    },
+
+    'window.minimize': () => {
+      getWindow()?.minimize();
+      return { ok: true };
+    },
+
+    'window.toggleMaximize': () => {
+      const win = getWindow();
+      if (!win) return { maximized: false };
+      if (win.isMaximized()) win.unmaximize();
+      else win.maximize();
+      return { maximized: win.isMaximized() };
+    },
+
+    'window.isMaximized': () => ({
+      maximized: Boolean(getWindow()?.isMaximized())
+    }),
+
+    'window.close': () => {
+      getWindow()?.hide();
+      return { ok: true };
+    }
+  };
+
+  ipcMain.handle('epcp:invoke', async (_event, payload: { op?: string; args?: Record<string, unknown> }) => {
+    const op = payload && typeof payload.op === 'string' ? payload.op : '';
+    const args = (payload && payload.args) || {};
+    const desktopHandler = desktopHandlers[op];
+    if (desktopHandler) {
+      try {
+        const data = await desktopHandler(args);
+        return { ok: true, data: data === undefined ? null : data };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        runtime.logger.warn(`桌面操作 ${op} 失败：${message}`);
+        return { ok: false, error: message };
+      }
+    }
+
+    // status 补充返回 DeepSeek API Key 状态
+    const result = await runtime.dispatch({ op, args });
+    if (op === 'status' && result.ok && result.data && typeof result.data === 'object') {
+      (result.data as Record<string, unknown>).apiKey = runtime.llm.getApiKeyStatus();
+    }
+    return result;
+  });
+
+  // 实时推送核心事件到渲染进程
+  const unsubscribe = runtime.onEvent((event) => {
+    const win = getWindow();
+    if (!win || win.isDestroyed()) return;
+    win.webContents.send('epcp:event', event);
+  });
+
+  return () => {
+    ipcMain.removeHandler('epcp:invoke');
+    unsubscribe();
+  };
+}

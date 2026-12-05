@@ -1,0 +1,79 @@
+@import "tailwindcss";
+
+:root {
+  --bg-base: #f5f7fa;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f0f2f6;
+  --bg-hover: rgba(15, 23, 42, 0.05);
+  --border-subtle: #e2e6ee;
+  --border-strong: #cbd2df;
+  --text-primary: #14171f;
+  --text-secondary: #4e5666;
+  --text-muted: #7b8496;
+  --brand: #315efb;
+  --brand-soft: rgba(49, 94, 251, 0.1);
+  --success: #1b8a4b;
+  --success-soft: rgba(27, 138, 75, 0.12);
+  --warning: #b8660a;
+  --warning-soft: rgba(184, 102, 10, 0.12);
+  --danger: #cf362d;
+  --danger-soft: rgba(207, 54, 45, 0.12);
+}
+
+html.dark {
+  --bg-base: #0f1115;
+  --bg-surface: #151820;
+  --bg-elevated: #1b1f29;
+  --bg-hover: rgba(255, 255, 255, 0.055);
+  --border-subtle: #242936;
+  --border-strong: #32394a;
+  --text-primary: #eef1f7;
+  --text-secondary: #a4adbf;
+  --text-muted: #6f788c;
+  --brand: #5b82ff;
+  --brand-soft: rgba(91, 130, 255, 0.14);
+  --success: #34c377;
+  --success-soft: rgba(52, 195, 119, 0.14);
+  --warning: #f0a13a;
+  --warning-soft: rgba(240, 161, 58, 0.15);
+  --danger: #f2645a;
+  --danger-soft: rgba(242, 100, 90, 0.15);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+  font-family: "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}

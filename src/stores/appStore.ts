@@ -1,0 +1,99 @@
+import { create } from 'zustand';
+import { invoke } from '../lib/ipc';
+
+export type NavTab = 'workbench' | 'messages' | 'reports' | 'audit' | 'settings';
+
+export interface ToastItem {
+  id: string;
+  tone: 'info' | 'success' | 'warning' | 'error';
+  text: string;
+}
+
+export interface AppStatus {
+  bridge?: { ok?: boolean; error?: string };
+  sync?: { running?: boolean; lastSyncAt?: number; lastError?: string };
+  msgCount?: number;
+  lastSyncAt?: number;
+  llm?: { available?: boolean; provider?: string; model?: string; pinned?: boolean };
+  apiKey?: { configured: boolean; source: string; masked: string; encryptionAvailable: boolean };
+  counts?: { open?: number; waiting?: number; snoozed?: number; done?: number; dismissed?: number; expired?: number };
+  paths?: { dataDir?: string; db?: string };
+}
+
+interface AppState {
+  tab: NavTab;
+  theme: 'dark' | 'light';
+  navExpanded: boolean;
+  status: AppStatus | null;
+  syncProgress: { phase?: string; done?: number; total?: number; added?: number } | null;
+  syncing: boolean;
+  toasts: ToastItem[];
+  setTab: (tab: NavTab) => void;
+  toggleTheme: () => void;
+  toggleNavExpanded: () => void;
+  refreshStatus: () => Promise<void>;
+  triggerSync: (incremental?: boolean) => Promise<void>;
+  setSyncProgress: (progress: { phase?: string; done?: number; total?: number; added?: number } | null) => void;
+  notify: (tone: ToastItem['tone'], text: string) => void;
+  dismissToast: (id: string) => void;
+}
+
+export const useAppStore = create<AppState>((set, get) => ({
+  tab: 'workbench',
+  theme: 'dark',
+  navExpanded: true,
+  status: null,
+  syncProgress: null,
+  syncing: false,
+  toasts: [],
+
+  setTab: (tab) => set({ tab }),
+
+  toggleNavExpanded: () => set((s) => ({ navExpanded: !s.navExpanded })),
+
+  toggleTheme: () =>
+    set((state) => {
+      const next = state.theme === 'dark' ? 'light' : 'dark';
+      document.documentElement.classList.toggle('dark', next === 'dark');
+      return { theme: next };
+    }),
+
+  refreshStatus: async () => {
+    try {
+      const status = await invoke<AppStatus>('status');
+      set({ status });
+    } catch (error) {
+      get().notify('error', `状态读取失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  },
+
+  triggerSync: async (incremental = true) => {
+    if (get().syncing) return;
+    set({ syncing: true });
+    try {
+      const res = await invoke<{ added?: number; skipped?: boolean }>('sync', { incremental });
+      if (res?.skipped) {
+        get().notify('info', '同步正在进行中');
+      } else {
+        get().notify('success', `同步完成，新增 ${res?.added || 0} 条消息`);
+      }
+      await get().refreshStatus();
+    } catch (error) {
+      get().notify('error', `同步失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      set({ syncing: false, syncProgress: null });
+    }
+  },
+
+  setSyncProgress: (progress) => set({ syncProgress: progress }),
+
+  notify: (tone, text) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    set((s) => ({ toasts: [...s.toasts.slice(-3), { id, tone, text }] }));
+    setTimeout(() => {
+      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+    }, 4000);
+  },
+
+  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }))
+}));
