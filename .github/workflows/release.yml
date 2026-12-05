@@ -38,7 +38,7 @@ jobs:
       - name: Build & Package Windows EXE
         run: |
           pnpm run build
-          pnpm exec electron-builder --win
+          pnpm exec electron-builder --win --publish never
 
       - name: Upload Build Artifacts (Manual Run)
         if: github.event_name == 'workflow_dispatch'
