@@ -5,49 +5,11 @@
  * 所有配置项在 cordis.patch.yml 里给出，缺失时用这里的默认值兜底。
  */
 
-/** 默认三个项目的注册表（对应本机三层代码库，见需求文档 5.2 / 附录 C）。 */
-export const DEFAULT_PROJECTS = [
-  {
-    id: 'huaian',
-    name: '淮安',
-    aliases: ['淮安市公共资源交易', '淮安'],
-    repoProject: 'E:/workspace/huaianCS',
-    repoProvince: 'E:/workspace/jiangsu',
-    repoProduct: 'E:/BZBCODE/7.1.40.5/SubSys',
-    claudeMdPath: 'E:/workspace/huaianCS/CLAUDE.md',
-    codegraphIndex: 'E:/workspace/huaianCS/.codegraph/codegraph.db',
-    keywords: ['E3208000', 'HAYX', 'HAGQCG', 'HAJD'],
-    /** 该项目对应的人员：可填姓名、别名或 userId（私聊/所在群聊的问题默认归属此项目）。 */
-    members: [],
-    owner: ''
-  },
-  {
-    id: 'linyi',
-    name: '临沂',
-    aliases: ['临沂市公共资源交易', '临沂'],
-    repoProject: 'E:/workspace/linyi/dzjy-linyi-test',
-    repoProvince: null,
-    repoProduct: 'E:/BZBCODE/8.0',
-    claudeMdPath: 'E:/workspace/linyi/dzjy-linyi-test/CLAUDE.md',
-    codegraphIndex: 'E:/workspace/linyi/dzjy-linyi-test/.codegraph/codegraph.db',
-    keywords: ['SDGP37', '26GCXM', '26GCJT'],
-    members: [],
-    owner: ''
-  },
-  {
-    id: 'wuxi',
-    name: '无锡',
-    aliases: ['无锡市公共资源', '无锡'],
-    repoProject: 'E:/workspace/WXSL',
-    repoProvince: null,
-    repoProduct: null,
-    claudeMdPath: 'E:/workspace/WXSL/CLAUDE.md',
-    codegraphIndex: 'E:/workspace/WXSL/.codegraph/codegraph.db',
-    keywords: ['WXYX', 'E3202000'],
-    members: [],
-    owner: ''
-  }
-];
+/**
+ * 默认项目列表为空：项目（名称、别名、关键词、人员、代码目录）全部由用户在
+ * 「设置 → 项目管理」里配置或导入，代码里不内置任何本机项目。
+ */
+export const DEFAULT_PROJECTS = [];
 
 /** 固定追问模板（需求文档 6.7）：自动发送只能命中这些文案。 */
 export const FOLLOWUP_TEMPLATES = [
@@ -156,7 +118,22 @@ export const DEFAULT_CONFIG = {
   /** 批量解决复核间隔（秒）：定时扫"有新消息的活跃事项"自动收尾。 */
   resolveCheckIntervalSec: 1800,
   /** 追问等待超时（小时）：超过后只加提醒事件，不关闭事项、不自动重发。 */
-  investAwaitTimeoutHours: 24
+  investAwaitTimeoutHours: 24,
+
+  // ---- 排查引擎（Claude Code 无头模式） ----
+  /** auto=检测到 claude 且项目目录有效就用它，否则内置检索；claude-code=优先用（失败仍降级）；quick=只用内置检索。 */
+  investEngine: 'auto',
+  /** claude 可执行文件；留空从 PATH 自动探测。 */
+  investClaudePath: '',
+  /** 额外放行的只读工具（逗号分隔），如 mcp__codegraph。Read/Grep/Glob 恒放行，写类工具恒禁。 */
+  investClaudeAllowedTools: '',
+  investClaudeModel: '',
+  investClaudeTimeoutSec: 300,
+  /** 每日最多调用次数（0 = 不限）。 */
+  investClaudeDailyLimit: 30,
+  investClaudeConcurrency: 1,
+  /** 用户手动添加的 Agent（自动检测之外）：[{ id, name, dir, files: [] }]。 */
+  customAgents: []
 };
 
 function isObject(value) {
@@ -200,14 +177,9 @@ export function matchProject(projects, text) {
   return null;
 }
 
-/** 该项目可写的模块（来自项目约定的绝对底线）。 */
+/** 该项目可写的模块：来自项目配置 writableModules，代码里不再内置任何项目的映射。 */
 export function writableModulesOf(project) {
-  const map = {
-    huaian: ['ZtbCustomMis_huaian'],
-    linyi: [],
-    wuxi: []
-  };
-  return map[project && project.id] || [];
+  return Array.isArray(project && project.writableModules) ? project.writableModules : [];
 }
 
 // ---------------------------------------------------------------- 可配置项
@@ -286,6 +258,21 @@ export const CONFIG_FIELDS = [
   { key: 'investAwaitTimeoutHours', group: 'auto', label: '追问等待超时（小时）', type: 'number', min: 1, max: 720,
     help: '追问发出后对方超过该时长未回：只加提醒事件，不关闭事项、不自动重发' },
 
+  { key: 'investEngine', group: 'auto', label: '排查引擎', type: 'select',
+    options: ['auto', 'claude-code', 'quick'],
+    help: 'auto=检测到 Claude Code 且项目目录有效就在该目录启动它排查，否则用内置检索；quick=只用内置检索。排查阶段 Agent 强制只读' },
+  { key: 'investClaudePath', group: 'auto', label: 'claude 可执行文件（可选）', type: 'text',
+    placeholder: '留空从 PATH 自动探测，如 C:/Users/xxx/AppData/Roaming/npm/claude.cmd' },
+  { key: 'investClaudeAllowedTools', group: 'auto', label: '额外放行的只读工具', type: 'text',
+    placeholder: '例如 mcp__codegraph（逗号分隔）',
+    help: 'Read/Grep/Glob 恒放行；这里可加只读的 MCP 服务名或命令。编辑/写入/联网类工具无法放行；Bash 默认禁用' },
+  { key: 'investClaudeModel', group: 'auto', label: 'Claude 模型（可选）', type: 'text', placeholder: '留空用 Claude Code 默认模型' },
+  { key: 'investClaudeTimeoutSec', group: 'auto', label: 'Claude 单轮超时（秒）', type: 'number', min: 30, max: 1800 },
+  { key: 'investClaudeDailyLimit', group: 'auto', label: 'Claude 每日排查上限', type: 'number', min: 0, max: 500,
+    help: '0 表示不限；超限后自动降级为内置检索' },
+  { key: 'investClaudeConcurrency', group: 'auto', label: 'Claude 并发数', type: 'number', min: 1, max: 3 },
+  { key: 'customAgents', group: 'data', label: '自定义 Agent', type: 'json', maxItems: 20, normalizeItem: normalizeCustomAgent,
+    help: '自动检测之外手动添加的 Agent：每项含 id/name/dir/files（相对 dir 的要展示的文件），只读展示' },
   { key: 'projects', group: 'data', label: '项目映射', type: 'json', maxItems: 30,
     normalizeItem: normalizeProject,
     help: '数组；每项含 id/name/aliases/keywords、代码仓库路径与 members（人员）。members 可填姓名、别名或 userId，该人员私聊或所在群聊的问题会默认归属此项目，并决定办理时的代码检索范围' },
@@ -293,6 +280,19 @@ export const CONFIG_FIELDS = [
     normalizeItem: normalizeTemplate,
     help: '数组；每项含 id/name/match/text，自动追问只能命中这些文案' }
 ];
+
+function normalizeCustomAgent(item) {
+  if (!item || typeof item !== 'object') throw new Error('每一项必须是对象');
+  const id = String(item.id || '').trim();
+  const dir = String(item.dir || '').trim();
+  if (!id || !dir) throw new Error('每项需要 id 与 dir');
+  return {
+    id,
+    name: String(item.name || id).trim(),
+    dir,
+    files: Array.isArray(item.files) ? item.files.map((entry) => String(entry).trim()).filter(Boolean).slice(0, 30) : []
+  };
+}
 
 function normalizeProject(item) {
   if (!item || typeof item !== 'object') throw new Error('每一项必须是对象');
@@ -308,6 +308,10 @@ function normalizeProject(item) {
     repoProject: String(item.repoProject || '').trim(),
     repoProvince: item.repoProvince ? String(item.repoProvince) : null,
     repoProduct: item.repoProduct ? String(item.repoProduct) : null,
+    /** Agent（Claude Code 等）启动目录：manual 时用 agentCwd；auto 时由 repoProject 自动检测。 */
+    agentCwdMode: item.agentCwdMode === 'manual' && String(item.agentCwd || '').trim() ? 'manual' : 'auto',
+    agentCwd: item.agentCwdMode === 'manual' ? String(item.agentCwd || '').trim() : '',
+    writableModules: list(item.writableModules),
     claudeMdPath: String(item.claudeMdPath || '').trim(),
     codegraphIndex: String(item.codegraphIndex || '').trim(),
     owner: String(item.owner || '').trim()

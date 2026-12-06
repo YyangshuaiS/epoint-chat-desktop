@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { readClaudeSections, searchCode } from './code-search.js';
 import { matchProject, writableModulesOf } from '../config.js';
+import { claudeMdPathOf } from '../agents/project-cwd.js';
 import { resolveProjectByPeople } from '../engine/project-people.js';
 
 const DRAFT_SYSTEM = `你是新点公共资源交易系统的开发助手，正在准备一条发给同事的即时通讯回复。
@@ -203,7 +204,8 @@ export class CaseRunner {
     if (todo) this.setAnalysisStatus(todo.id, 'running', { version: Number(todo.version || 1) });
     const project = (this.config.projects || []).find((entry) => entry.id === item.projectId) || null;
     const facts = this.extractFacts(item);
-    const claudeSections = project && project.claudeMdPath ? readClaudeSections(project.claudeMdPath) : { exists: false, sections: [] };
+    const claudeMdPath = project ? claudeMdPathOf(project) : '';
+    const claudeSections = claudeMdPath ? readClaudeSections(claudeMdPath) : { exists: false, sections: [] };
     const { evidence, missing } = this.collectEvidence(item, project, facts);
 
     const card = buildSessionCard({ item, project, facts, claudeSections, projectBasis: projectBasisText(item.context) });
@@ -320,7 +322,7 @@ export class CaseRunner {
       if (needs.length) missing.push('代码检索没有命中，需要补充' + needs.join('和'));
     }
     if (!project) {
-      missing.push('未识别所属项目：可到设置里给项目配置 members（人员），或在项目映射里补充关键词；也可以确认是淮安、临沂还是无锡');
+      missing.push('未识别所属项目：可到设置「项目管理」里添加项目并配置 members（人员）或关键词；也可以人工确认所属项目');
     }
     return { evidence, missing };
   }

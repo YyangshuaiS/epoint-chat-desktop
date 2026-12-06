@@ -6,6 +6,10 @@ import { ipcMain, dialog, shell, BrowserWindow } from 'electron';
 import type { DesktopRuntime } from './bootstrap.js';
 import { openCodeLocation } from './ide-opener.js';
 import { inspectPatch, applyPatch, revertPatch } from './patch-service.js';
+import { readFileSync } from 'node:fs';
+import { detectAgentCwd, resolveAgentCwd } from '../../core/agents/project-cwd.js';
+import { scanAgents, readAgentFile } from '../../core/agents/discover.js';
+import { probeClaude } from '../../core/engines/claude-code.js';
 
 export function registerIpc({
   runtime,
@@ -77,14 +81,64 @@ export function registerIpc({
 
     'dialog.pickFile': async (args) => {
       const win = getWindow();
+      const filters =
+        args.kind === 'json'
+          ? [{ name: 'JSON', extensions: ['json'] }, { name: '所有文件', extensions: ['*'] }]
+          : [{ name: '可执行文件', extensions: ['exe', 'cmd', 'bat'] }, { name: '所有文件', extensions: ['*'] }];
       const result = await dialog.showOpenDialog(win || undefined, {
         title: String(args.title || '选择文件'),
         defaultPath: args.defaultPath ? String(args.defaultPath) : undefined,
         properties: ['openFile'],
-        filters: [{ name: '可执行文件', extensions: ['exe', 'cmd', 'bat'] }, { name: '所有文件', extensions: ['*'] }]
+        filters
       });
       if (result.canceled || !result.filePaths.length) return { canceled: true, path: '' };
       return { canceled: false, path: result.filePaths[0] };
+    },
+
+    /** 本机 Agent 自动检测（只读、已脱敏）。 */
+    'agents.scan': () => ({
+      agents: scanAgents({ customAgents: (runtime.config.customAgents as any[]) || [] }),
+      scannedAt: Date.now()
+    }),
+
+    /** 预览已发现的 Agent 配置文件（路径受限、内容脱敏）。 */
+    'agents.readFile': (args) =>
+      readAgentFile(String(args.path || ''), { customAgents: (runtime.config.customAgents as any[]) || [] }),
+
+    /** claude 是否可用及版本，以及今日已用排查次数。 */
+    'agents.claudeStatus': () => {
+      const status = probeClaude(String(runtime.config.investClaudePath || ''));
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const key = `claudeRuns:${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+      const row = runtime.store.get('SELECT value FROM settings WHERE key = ?', key);
+      return { ...status, runsToday: row ? Number(row.value) || 0 : 0, dailyLimit: Number(runtime.config.investClaudeDailyLimit) || 0 };
+    },
+
+    /** 项目列表（含路径）与当前生效的 Agent 启动目录。 */
+    'projects.list': () => ({
+      projects: ((runtime.config.projects as any[]) || []).map((project: any) => ({
+        ...project,
+        agent: resolveAgentCwd(project)
+      }))
+    }),
+
+    /** 对任意目录重新检测 Agent 启动目录（选目录、点“重新检测”时调用）。 */
+    'projects.detectCwd': (args) => detectAgentCwd(String(args.dir || '')),
+
+    /** 读取 JSON 文件作为待导入项目（仅预览，不保存）。文件可以是数组或 { projects: [] }。 */
+    'projects.readImportFile': (args) => {
+      const file = String(args.path || '').trim();
+      if (!file) throw new Error('缺少文件路径');
+      let parsed: any;
+      try {
+        parsed = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+      } catch (error) {
+        throw new Error('无法解析 JSON：' + (error instanceof Error ? error.message : String(error)));
+      }
+      const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.projects) ? parsed.projects : null;
+      if (!list) throw new Error('JSON 必须是项目数组，或包含 projects 数组的对象');
+      return { projects: list };
     },
 
     'desktop.openExternal': async (args) => {

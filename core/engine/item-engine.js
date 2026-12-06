@@ -46,7 +46,7 @@ const ITEM_SYSTEM = `你是开发者的工作助理，正在判断即时通讯�
 - todoId: decision 为 merge / resolved 时必填，只能取候选事项里的 id
 - title: decision 为 new 时必填，不超过 20 字的动宾短语
 - summary: 不超过 80 字的事实摘要，只写消息里出现的内容
-- project: 淮安 / 临沂 / 无锡，无法判断给空字符串
+- project: 只能取「已配置项目」名称之一（见 system 末尾的列表），无法判断或未配置任何项目时给空字符串
 - category: bug/question/requirement/ops/other 之一
 - priority: high/normal/low
 - topicKey: 事项主题的简短英文或拼音标识（如 upload-error、login-timeout），同主题保持一致
@@ -428,7 +428,9 @@ export class ItemEngine {
     let results = [];
     try {
       const prompt = `下面每条都是需要我处理的即时通讯消息。请逐条判断并输出 JSON 数组，必须为每个 index 输出且只输出一项：\n\n${JSON.stringify(payload, null, 2)}`;
-      const parsed = await this.llm.completeJson({ system: ITEM_SYSTEM, prompt, maxTokens: 6000 });
+      const projectNames = (this.config.projects || []).map((entry) => entry.name).filter(Boolean);
+      const system = ITEM_SYSTEM + `\n\n已配置项目：${projectNames.length ? projectNames.join(' / ') : '（无）'}`;
+      const parsed = await this.llm.completeJson({ system, prompt, maxTokens: 6000 });
       results = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.items) ? parsed.items : [];
       if (!results.length) throw new Error('模型没有返回数组');
     } catch (error) {

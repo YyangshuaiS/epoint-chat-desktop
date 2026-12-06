@@ -35,7 +35,7 @@ function check(name, actual, expected) {
 const baseConfig = resolveConfig({});
 check('默认开启按人员归属', baseConfig.projectByMember, true);
 check('设置页有「按人员归属项目」开关', CONFIG_FIELDS.some((field) => field.key === 'projectByMember'), true);
-check('默认项目 members 为空数组', baseConfig.projects[0].members, []);
+check('默认不内置任何项目', baseConfig.projects, []);
 
 const projectsForConfig = [
   { id: 'huaian', name: '淮安', members: ['张三', { userId: 'u_lisi', name: '李四' }] },

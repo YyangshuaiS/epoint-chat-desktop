@@ -1,0 +1,28 @@
+{
+  "projects": [
+    {
+      "id": "demo-a",
+      "name": "示例项目A",
+      "aliases": ["示例A"],
+      "keywords": ["DEMOA"],
+      "repoProject": "D:/workspace/demo-a",
+      "repoProvince": null,
+      "repoProduct": null,
+      "agentCwdMode": "auto",
+      "writableModules": [],
+      "members": [],
+      "owner": ""
+    },
+    {
+      "id": "demo-b",
+      "name": "示例项目B",
+      "aliases": ["示例B"],
+      "keywords": ["DEMOB"],
+      "repoProject": "D:/workspace/demo-b",
+      "agentCwdMode": "manual",
+      "agentCwd": "D:/workspace/demo-b/app",
+      "writableModules": ["custom-module"],
+      "members": ["张三"]
+    }
+  ]
+}

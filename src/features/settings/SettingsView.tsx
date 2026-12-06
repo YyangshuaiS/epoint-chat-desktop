@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { KeyRound, FolderOpen, CheckCircle2, Trash2, Plus, Save, Play, RefreshCw, Wrench, RotateCcw } from 'lucide-react';
 import { invoke } from '../../lib/ipc';
 import { useAppStore } from '../../stores/appStore';
+import { ProjectsSection } from './ProjectsSection';
+import { AgentsSection } from './AgentsSection';
 
 interface FieldSpec {
   key: string;
@@ -35,7 +37,7 @@ export function SettingsView() {
   const [paths, setPaths] = useState<Record<string, string>>({});
   const [bindings, setBindings] = useState<MemberBinding[]>([]);
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
-  const [newBinding, setNewBinding] = useState({ projectId: 'huaian', name: '', aliases: '' });
+  const [newBinding, setNewBinding] = useState({ projectId: '', name: '', aliases: '' });
   const [sensitiveText, setSensitiveText] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -370,7 +372,7 @@ export function SettingsView() {
         <div className="font-semibold text-[14px]">路径与排查参数</div>
         <div className="grid grid-cols-2 gap-3">
           {fields
-            .filter((f) => ['clientDir', 'dataDir', 'preferredIde', 'ideExecPath', 'mcpHost', 'mcpPort', 'syncIntervalSec', 'analysisIntervalSec', 'investReplyDebounceSec', 'investMaxRounds'].includes(f.key))
+            .filter((f) => ['clientDir', 'dataDir', 'preferredIde', 'ideExecPath', 'mcpHost', 'mcpPort', 'syncIntervalSec', 'analysisIntervalSec', 'investReplyDebounceSec', 'investMaxRounds', 'investEngine', 'investClaudePath', 'investClaudeAllowedTools', 'investClaudeModel', 'investClaudeTimeoutSec', 'investClaudeDailyLimit', 'investClaudeConcurrency'].includes(f.key))
             .map((field) => (
               <div key={field.key}>
                 <label className="block text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>{field.label}</label>
@@ -394,7 +396,13 @@ export function SettingsView() {
                                   ? 'Eclipse'
                                   : opt === 'system'
                                     ? '系统默认'
-                                    : opt}
+                                    : opt === 'auto'
+                                      ? '自动（优先 Claude Code）'
+                                      : opt === 'claude-code'
+                                        ? 'Claude Code'
+                                        : opt === 'quick'
+                                          ? '内置检索'
+                                          : opt}
                         </option>
                       ))}
                     </select>
@@ -417,7 +425,7 @@ export function SettingsView() {
                     >
                       <FolderOpen className="w-3.5 h-3.5" />
                     </button>
-                  ) : field.key === 'ideExecPath' ? (
+                  ) : field.key === 'ideExecPath' || field.key === 'investClaudePath' ? (
                     <button
                       onClick={() => pickFile(field.key)}
                       className="px-2 h-8 rounded-md border hover:bg-[var(--bg-hover)] cursor-pointer"
@@ -545,13 +553,19 @@ export function SettingsView() {
         )}
       </section>
 
+      {/* 项目管理：目录、Agent 启动目录、导入 */}
+      <ProjectsSection onSaved={loadAll} />
+
+      {/* Agent 自动检测（只读） */}
+      <AgentsSection />
+
       {/* 人员与项目归属 */}
       <section className="p-4 rounded-xl border space-y-3" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
         <div className="flex items-center justify-between">
           <div className="font-semibold text-[14px]">人员与项目归属 ({bindings.length})</div>
           <div className="flex items-center gap-2 text-[12px]">
             <select
-              value={newBinding.projectId}
+              value={newBinding.projectId || projects[0]?.id || ''}
               onChange={(e) => setNewBinding((b) => ({ ...b, projectId: e.target.value }))}
               className="h-7 px-2 rounded border"
               style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
@@ -570,12 +584,17 @@ export function SettingsView() {
             <button
               onClick={() => {
                 if (!newBinding.name.trim()) return;
-                const proj = projects.find((p) => p.id === newBinding.projectId);
+                const targetId = newBinding.projectId || projects[0]?.id || '';
+                if (!targetId) {
+                  notify('warning', '请先在「项目管理」中添加项目');
+                  return;
+                }
+                const proj = projects.find((p) => p.id === targetId);
                 const next = [
                   ...bindings,
                   {
-                    projectId: newBinding.projectId,
-                    projectName: proj?.name || newBinding.projectId,
+                    projectId: targetId,
+                    projectName: proj?.name || targetId,
                     userId: '',
                     name: newBinding.name.trim(),
                     aliases: newBinding.aliases.split(/[,，]/).map((s) => s.trim()).filter(Boolean)

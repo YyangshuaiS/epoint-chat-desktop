@@ -12,6 +12,18 @@
  */
 import { randomUUID } from 'node:crypto';
 import { readClaudeSections } from './code-search.js';
+import { claudeMdPathOf, validateAgentCwd } from '../agents/project-cwd.js';
+import { existsSync } from 'node:fs';
+import { resolveClaudePath, runClaudeCode } from '../engines/claude-code.js';
+import {
+  buildAgentPrompt,
+  parseAgentVerdict,
+  evidenceFromUsed,
+  loadSession,
+  saveSession,
+  runsToday,
+  bumpRuns
+} from '../engines/invest-agent.js';
 import { buildSessionCard, projectBasisText, clampReply } from './runner.js';
 
 /** 排查状态机的全部状态。 */
@@ -71,6 +83,10 @@ export class Investigator {
     this.replyTimers = new Map();
     /** 轮次执行中的 Case，防重入。 */
     this.running = new Set();
+    /** Agent 模式运行中的取消句柄：caseId → AbortController。 */
+    this.aborts = new Map();
+    /** 被用户主动取消的 case（取消不降级、直接停轮）。 */
+    this.cancelled = new Set();
   }
 
   // ---------------------------------------------------------------- 查询
@@ -133,6 +149,11 @@ export class Investigator {
     if (!row) throw new Error('该事项还没有排查记录');
     this.patchCase(row.id, { invest_status: INVEST_STATUS.STOPPED });
     this.addTodoEvent(todoId, 'invest.stopped', { reason });
+    const abort = this.aborts.get(row.id);
+    if (abort) {
+      this.cancelled.add(row.id);
+      abort.abort();
+    }
     this.notifyTodo(todoId);
     return this.view(row.id);
   }
@@ -174,31 +195,18 @@ export class Investigator {
       const item = { ...base, context };
       const project = (this.config.projects || []).find((entry) => entry.id === row.project_id) || null;
       const facts = this.caseRunner.extractFacts(item);
-      const { evidence, missing } = this.caseRunner.collectEvidence(item, project, facts);
+      const agentPlan = this.planAgent(project);
+      let evidence = [];
+      let missing = [];
+      if (!agentPlan.use) ({ evidence, missing } = this.caseRunner.collectEvidence(item, project, facts));
       const turns = this.turnsOf(caseId);
       const asked = turns.filter((turn) => turn.verdict === 'need_info' && turn.followupText).map((turn) => turn.followupText);
-      const claudeSections = project && project.claudeMdPath ? readClaudeSections(project.claudeMdPath) : { exists: false, sections: [] };
+      const claudeMdPath = project ? claudeMdPathOf(project) : '';
+      const claudeSections = claudeMdPath ? readClaudeSections(claudeMdPath) : { exists: false, sections: [] };
       const card = buildSessionCard({ item, project, facts, claudeSections, projectBasis: projectBasisText(item.context) });
 
-      if (this.emit) {
-        this.emit('invest.phase', {
-          todoId: row.todo_id,
-          caseId,
-          round,
-          phase: 'llm',
-          detail: `已命中 ${evidence.length} 处代码，模型研判中…`
-        });
-      }
-
       let verdict;
-      try {
-        const raw = await this.llm.completeJson({
-          system: INVEST_SYSTEM,
-          prompt: this.buildPrompt({ item, card, claudeSections, evidence, missing, asked, messages: context.messages || [] }),
-          maxTokens: 3000
-        });
-        verdict = normalizeVerdict(raw);
-      } catch (error) {
+      const failRound = (error) => {
         const message = error instanceof Error ? error.message : String(error);
         this.logger.warn(`排查轮次 ${round} 失败：${message}`);
         this.patchCase(caseId, { invest_status: INVEST_STATUS.STOPPED });
@@ -206,6 +214,52 @@ export class Investigator {
         this.addTodoEvent(row.todo_id, 'invest.stopped', { round, error: message });
         this.notifyTodo(row.todo_id);
         return this.view(caseId);
+      };
+      const runQuick = async () => {
+        if (this.emit) {
+          this.emit('invest.phase', {
+            todoId: row.todo_id,
+            caseId,
+            round,
+            phase: 'llm',
+            detail: `已命中 ${evidence.length} 处代码，模型研判中…`
+          });
+        }
+        const raw = await this.llm.completeJson({
+          system: INVEST_SYSTEM,
+          prompt: this.buildPrompt({ item, card, claudeSections, evidence, missing, asked, messages: context.messages || [] }),
+          maxTokens: 3000
+        });
+        return normalizeVerdict(raw);
+      };
+
+      try {
+        if (agentPlan.use) {
+          try {
+            const agent = await this.runAgentRound({ caseId, row, round, project, card, messages: context.messages || [], asked, plan: agentPlan });
+            verdict = normalizeVerdict(agent.raw);
+            evidence = agent.evidence;
+          } catch (agentError) {
+            if (this.cancelled.has(caseId)) throw agentError;
+            const why = agentError instanceof Error ? agentError.message : String(agentError);
+            this.logger.warn(`Claude Code 排查失败，降级为内置检索：${why}`);
+            this.addTodoEvent(row.todo_id, 'invest.agent_fallback', { round, reason: why.slice(0, 200) });
+            if (this.emit) {
+              this.emit('invest.phase', { todoId: row.todo_id, caseId, round, phase: 'code_search', detail: `Claude Code 不可用（${why.slice(0, 60)}），降级为内置检索…` });
+            }
+            ({ evidence, missing } = this.caseRunner.collectEvidence(item, project, facts));
+            verdict = await runQuick();
+          }
+        } else {
+          if (agentPlan.reason && String(this.config.investEngine || 'auto') !== 'quick') {
+            this.addTodoEvent(row.todo_id, 'invest.agent_skipped', { round, reason: agentPlan.reason });
+          }
+          verdict = await runQuick();
+        }
+      } catch (error) {
+        return failRound(error);
+      } finally {
+        this.cancelled.delete(caseId);
       }
 
       if (verdict.verdict === 'concluded') {
@@ -316,6 +370,83 @@ export class Investigator {
           detail: ''
         });
       }
+    }
+  }
+
+  /**
+   * 决定本轮是否走 Claude Code：需要项目已识别、启动目录有效、claude 可用且未超当日上限。
+   * 任一条件不满足都回落内置检索，并把原因写进事项时间线。
+   */
+  planAgent(project) {
+    const engine = String(this.config.investEngine || 'auto');
+    if (engine === 'quick') return { use: false, reason: '排查引擎设为内置检索' };
+    if (!project) return { use: false, reason: '未识别所属项目' };
+    const cwd = validateAgentCwd(project);
+    if (!cwd.ok) return { use: false, reason: cwd.error };
+    const claudePath = resolveClaudePath(this.config.investClaudePath);
+    if (!claudePath) return { use: false, reason: '未找到 claude 可执行文件' };
+    const limit = Number(this.config.investClaudeDailyLimit) || 0;
+    if (limit > 0 && runsToday(this.store) >= limit) {
+      return { use: false, reason: `今日 Claude Code 排查已达上限（${limit} 次）` };
+    }
+    const addDirs = [project.repoProvince, project.repoProduct].filter((dir) => dir && existsSync(dir));
+    return { use: true, cwd: cwd.path, claudePath, addDirs };
+  }
+
+  /** 在项目的 Agent 启动目录里运行一轮 Claude Code，返回原始 verdict 对象与证据。 */
+  async runAgentRound({ caseId, row, round, project, card, messages, asked, plan }) {
+    const saved = loadSession(this.store, caseId);
+    const resume = saved && saved.cwd === plan.cwd && saved.sessionId ? String(saved.sessionId) : '';
+    const abort = new AbortController();
+    this.aborts.set(caseId, abort);
+    const emitPhase = (phase, detail) => {
+      if (this.emit) this.emit('invest.phase', { todoId: row.todo_id, caseId, round, phase, detail });
+    };
+    emitPhase('agent_start', `在「${project.name}」· ${plan.cwd} 启动 Claude Code…`);
+    const prompt = buildAgentPrompt({ card, messages, asked });
+    const run = (resumeId) =>
+      runClaudeCode({
+        prompt,
+        cwd: plan.cwd,
+        claudePath: plan.claudePath,
+        prefixArgs: Array.isArray(this.config.investClaudePrefixArgs) ? this.config.investClaudePrefixArgs : [],
+        allowedTools: this.config.investClaudeAllowedTools,
+        addDirs: plan.addDirs,
+        resume: resumeId,
+        model: String(this.config.investClaudeModel || '').trim(),
+        timeoutMs: Math.max(30, Number(this.config.investClaudeTimeoutSec) || 300) * 1000,
+        concurrency: Math.max(1, Number(this.config.investClaudeConcurrency) || 1),
+        signal: abort.signal,
+        onEvent: (event) => emitPhase('agent_tool', event.detail)
+      });
+    try {
+      bumpRuns(this.store);
+      let result;
+      try {
+        result = await run(resume);
+      } catch (error) {
+        // 会话已被清理时 resume 会失败：丢弃旧会话，用完整上下文重新开始一次
+        if (resume && !abort.signal.aborted) {
+          this.logger.warn(`Claude Code 续接会话失败，改为新会话：${error instanceof Error ? error.message : String(error)}`);
+          result = await run('');
+        } else {
+          throw error;
+        }
+      }
+      saveSession(this.store, caseId, { sessionId: result.sessionId, cwd: plan.cwd, updatedAt: Date.now() });
+      this.addTodoEvent(row.todo_id, 'invest.agent_run', {
+        round,
+        cwd: plan.cwd,
+        resumed: Boolean(resume),
+        turns: result.turns,
+        costUsd: result.costUsd,
+        tools: [...new Set(result.tools)].slice(0, 20)
+      });
+      emitPhase('llm', 'Claude Code 已返回，整理结论中…');
+      const raw = parseAgentVerdict(result.text);
+      return { raw, evidence: evidenceFromUsed(raw.evidenceUsed) };
+    } finally {
+      this.aborts.delete(caseId);
     }
   }
 

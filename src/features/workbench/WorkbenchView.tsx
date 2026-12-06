@@ -51,6 +51,7 @@ function isActionable(item: TodoItem): boolean {
 
 export function WorkbenchView() {
   const notify = useAppStore((s) => s.notify);
+  const setTab = useAppStore((s) => s.setTab);
   const {
     filter,
     search,
@@ -95,11 +96,13 @@ export function WorkbenchView() {
   const [dueMenuOpen, setDueMenuOpen] = useState(false);
   const [nowMs, setNowMs] = useState(Date.now());
   const [projectOptions, setProjectOptions] = useState<Array<{ id: string; name: string }>>([]);
+  const [projectsLoaded, setProjectsLoaded] = useState(false);
 
   useEffect(() => {
     invoke<any>('getSettings')
       .then((res) => {
         if (Array.isArray(res?.projects)) setProjectOptions(res.projects);
+        setProjectsLoaded(true);
       })
       .catch(() => {});
   }, []);
@@ -205,6 +208,20 @@ export function WorkbenchView() {
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
       >
         <div className="p-3 border-b space-y-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
+          {projectsLoaded && projectOptions.length === 0 ? (
+            <div
+              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border text-[11px]"
+              style={{ backgroundColor: 'var(--warning-soft)', borderColor: 'var(--border-subtle)', color: 'var(--warning)' }}
+            >
+              <span>尚未配置本地项目，排查无法定位代码</span>
+              <button
+                onClick={() => setTab('settings')}
+                className="underline font-medium shrink-0 cursor-pointer"
+              >
+                去添加
+              </button>
+            </div>
+          ) : null}
           <div className="flex items-center justify-between gap-2">
             <span className="font-semibold text-[14px]">事项队列 ({filteredItems.length})</span>
             <div className="flex items-center gap-1.5">

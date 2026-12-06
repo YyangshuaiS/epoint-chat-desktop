@@ -11,7 +11,10 @@ const scripts = [
   'selftest-member-config.mjs',
   'selftest-investigation.mjs',
   'selftest-autoresolve.mjs',
-  'selftest-p2.mjs'
+  'selftest-p2.mjs',
+  'selftest-project-cwd.mjs',
+  'selftest-agent-discover.mjs',
+  'selftest-claude-engine.mjs'
 ];
 
 let failed = 0;

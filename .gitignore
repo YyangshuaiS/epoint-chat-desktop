@@ -6,3 +6,5 @@ dist/
 *.db-shm
 *.log
 .DS_Store
+
+local/
