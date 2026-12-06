@@ -16,12 +16,12 @@ date.setHours(10, 0, 0, 0);
 const sentTime = date.getTime();
 const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 
-store.run("INSERT INTO conversations (id, conversation_type, target_id, title) VALUES ('1_huang', 1, 'huang', '黄钦')");
-store.run("INSERT INTO conversations (id, conversation_type, target_id, title) VALUES ('3_linyi', 3, 'linyi', '临沂档案沟通群')");
+store.run("INSERT INTO conversations (id, conversation_type, target_id, title) VALUES ('1_zhangsan', 1, 'zhangsan', '张三')");
+store.run("INSERT INTO conversations (id, conversation_type, target_id, title) VALUES ('3_demo-b', 3, 'demo-b', '示例项目 B档案沟通群')");
 store.run(`INSERT INTO messages (message_uid, message_id, conversation_id, sender_id, sender_name, direction, content_text, sent_time)
-  VALUES ('m-private', 1, '1_huang', 'u_me', '我', 1, '样式问题我先核对页面和上传配置', ?)`, sentTime);
+  VALUES ('m-private', 1, '1_zhangsan', 'u_me', '我', 1, '样式问题我先核对页面和上传配置', ?)`, sentTime);
 store.run(`INSERT INTO messages (message_uid, message_id, conversation_id, sender_id, sender_name, direction, content_text, sent_time)
-  VALUES ('m-group', 2, '3_linyi', 'u_me', '我', 1, '电子件 SQL 已补充附件关联条件', ?)`, sentTime + 1000);
+  VALUES ('m-group', 2, '3_demo-b', 'u_me', '我', 1, '电子件 SQL 已补充附件关联条件', ?)`, sentTime + 1000);
 
 const generationCalls = [];
 const llm = {
@@ -58,30 +58,30 @@ check('提示词禁止对话式叙述', sys.includes('禁止对话式叙述'), t
 check('提示词禁止出现人称', sys.includes('不出现人称'), true);
 check('提示词给出正反示例', sys.includes('不合格：') && sys.includes('合格：'), true);
 const payloadText = generationCalls[0].prompt;
-check('素材不带对方姓名', payloadText.includes('黄钦'), false);
+check('素材不带对方姓名', payloadText.includes('张三'), false);
 check('素材上下文不用人名标记', payloadText.includes('"who"'), true);
 
 // 条数不足时不再凑数合并（历史上会把几条标题缝进同一段正文）
 const many = await report.generate({ from: day, to: day, perDay: 1, includeWeekend: true });
 check('超出上限只截断不拼标题', many.items.length, 2);
 check('截断后正文不含其它任务标题拼接', many.items.some((item) => item.content.includes('；完善电子件查询')), false);
-check('私聊任务显示具体联系人', generated.items[0].sourceLabel, '私聊 · 黄钦');
-check('群组任务显示具体群名', generated.items[1].sourceLabel, '群组 · 临沂档案沟通群');
+check('私聊任务显示具体联系人', generated.items[0].sourceLabel, '私聊 · 张三');
+check('群组任务显示具体群名', generated.items[1].sourceLabel, '群组 · 示例项目 B档案沟通群');
 check('模型额外来源字段不参与归因', (generated.items[0].sources || []).length, 1);
-check('私聊来源结构完整', generated.items[0].sources[0], { conversationId: '1_huang', conversationType: 1, title: '黄钦', label: '私聊 · 黄钦' });
-check('按天数据与条目来源一致', generated.days[day][1].sourceLabel, '群组 · 临沂档案沟通群');
+check('私聊来源结构完整', generated.items[0].sources[0], { conversationId: '1_zhangsan', conversationType: 1, title: '张三', label: '私聊 · 张三' });
+check('按天数据与条目来源一致', generated.days[day][1].sourceLabel, '群组 · 示例项目 B档案沟通群');
 const stored = store.get('SELECT source_msg_uids AS sources FROM task_items WHERE report_id = ? AND seq = 1', generated.id);
 check('持久化只保留真实消息 UID', JSON.parse(stored.sources), { v: 1, uids: ['m-private'] });
 
 const csv = report.export(generated.id, 'csv', dir);
 const csvText = readFileSync(csv.path, 'utf8');
 check('CSV 增加来源列表头', csvText.includes('序号,任务名称,来源,工作内容,日期'), true);
-check('CSV 带来源名称', csvText.includes('私聊 · 黄钦') && csvText.includes('群组 · 临沂档案沟通群'), true);
+check('CSV 带来源名称', csvText.includes('私聊 · 张三') && csvText.includes('群组 · 示例项目 B档案沟通群'), true);
 const xlsx = report.export(generated.id, 'excel', dir);
 const xlsxText = readFileSync(xlsx.path).toString('utf8');
-check('Excel 包含来源列与名称', xlsxText.includes('来源') && xlsxText.includes('私聊 · 黄钦') && xlsxText.includes('群组 · 临沂档案沟通群'), true);
+check('Excel 包含来源列与名称', xlsxText.includes('来源') && xlsxText.includes('私聊 · 张三') && xlsxText.includes('群组 · 示例项目 B档案沟通群'), true);
 const markdown = report.export(generated.id, 'markdown', dir);
-check('Markdown 带来源', readFileSync(markdown.path, 'utf8').includes('来源：私聊 · 黄钦'), true);
+check('Markdown 带来源', readFileSync(markdown.path, 'utf8').includes('来源：私聊 · 张三'), true);
 
 const noSourceEngine = new ReportEngine({
   store,

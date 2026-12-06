@@ -88,12 +88,12 @@ const caseRunner = new CaseRunner({ store, config, llm, logger, syncer });
 const sender = new Sender({ bridge, store, config, logger, caseRunner });
 const evidenceRunner = new CaseRunner({
   store,
-  config: { ...config, projects: [{ id: 'huaian', name: '淮安', repoProject: dir, repoProvince: null, repoProduct: null }] },
+  config: { ...config, projects: [{ id: 'demo-a', name: '示例项目 A', repoProject: dir, repoProvince: null, repoProduct: null }] },
   llm,
   logger,
   syncer
 });
-const urlMissing = evidenceRunner.collectEvidence({}, { id: 'huaian', name: '淮安', repoProject: dir }, {
+const urlMissing = evidenceRunner.collectEvidence({}, { id: 'demo-a', name: '示例项目 A', repoProject: dir }, {
   keywords: ['申请发票'],
   rawText: '申请发票页面不显示信用代码，页面地址 https://example.com/fapiao ，申请发票页面',
   urls: ['https://example.com/fapiao'],
@@ -132,7 +132,7 @@ check('已有页面地址时不再追问页面', urlMissing.missing.some((item) 
 const now = Date.now();
 store.run(
   `INSERT INTO conversations (id, conversation_type, target_id, title, unread, is_top, notification_status, last_msg_time, updated_at)
-   VALUES ('3_g1', 3, 'g1', '淮安项目组', 0, 0, 0, ?, ?)`,
+   VALUES ('3_g1', 3, 'g1', '示例项目 A项目组', 0, 0, 0, ?, ?)`,
   now, now
 );
 store.run(

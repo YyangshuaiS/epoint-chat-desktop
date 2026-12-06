@@ -40,10 +40,10 @@ check('拒绝后保持原值', config.llmReasoningEffort, 'low');
 
 // 4. JSON 字段归一化
 const project = applyConfigPatch(config, {
-  projects: [{ id: 'linyi', name: '临沂', aliases: ['临沂'], keywords: ['26GCXM'] }]
+  projects: [{ id: 'demo-b', name: '示例项目 B', aliases: ['示例项目 B'], keywords: ['DEMOB002'] }]
 });
 check('项目映射写入成功', project.errors, []);
-check('项目 id 保留', config.projects[0].id, 'linyi');
+check('项目 id 保留', config.projects[0].id, 'demo-b');
 check('项目缺失路径补空串', config.projects[0].repoProject, '');
 const badJson = applyConfigPatch(config, { projects: 'not-json' });
 check('非法 JSON 报错', badJson.errors.length, 1);
@@ -68,7 +68,7 @@ const savedRaw = store.get("SELECT value FROM settings WHERE key = 'runtimeConfi
 applyConfigPatch(reloaded, JSON.parse(savedRaw.value));
 check('重载后同步间隔恢复', reloaded.syncIntervalSec, 45);
 check('重载后端口恢复', reloaded.mcpPort, 9600);
-check('重载后项目映射恢复', reloaded.projects[0].id, 'linyi');
+check('重载后项目映射恢复', reloaded.projects[0].id, 'demo-b');
 
 // 7. 白名单外字段不生效
 applyConfigPatch(config, { evilField: 1 });

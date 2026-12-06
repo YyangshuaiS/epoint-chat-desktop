@@ -119,7 +119,7 @@ check('codeSearch 拒绝空关键字', emptyPattern.ok, false);
 // 6. 保存时重算存量事项归属
 store.run(
   "INSERT INTO todos (id, conversation_id, title, summary, project_id, project_source, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, '', 'open', ?, ?)",
-  'todo-backfill', '1_u_zhangsan', '存量事项', '历史遗留', 'wuxi', Date.now(), Date.now()
+  'todo-backfill', '1_u_zhangsan', '存量事项', '历史遗留', 'demo-c', Date.now(), Date.now()
 );
 const reassign = await api({ op: 'saveMemberBindings', args: { bindings: [{ projectId: 'demo', name: '张三' }] } });
 check('保存时触发存量回填', reassign.ok && reassign.data.backfill.updated >= 1, true);
@@ -138,7 +138,7 @@ const auditRow = store.get("SELECT COUNT(*) AS n FROM audit WHERE action = 'sett
 check('保存写入审计', auditRow && Number(auditRow.n) > 0, true);
 
 // 9. 与 JSON 编辑等价：两条路径读写同一份 projects[].members，且都触发存量回填
-store.run("UPDATE todos SET project_id = 'wuxi', project_source = '', project_member = '' WHERE id = 'todo-backfill'");
+store.run("UPDATE todos SET project_id = 'demo-c', project_source = '', project_member = '' WHERE id = 'todo-backfill'");
 const currentForJson = await api({ op: 'getSettings', args: {} });
 const jsonReassign = await api({ op: 'updateConfig', args: { values: { projects: currentForJson.data.values.projects } } });
 check('JSON 改项目映射也触发存量回填', jsonReassign.ok && Number(jsonReassign.data.reassigned || 0) >= 1, true);

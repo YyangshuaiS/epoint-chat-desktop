@@ -82,7 +82,7 @@ function addMessage(conversationId, text, sentTime, direction = 0) {
 
 const now = Date.now();
 const HOUR = 3600 * 1000;
-const TEXT = '麻烦帮看下临沂项目建设工程项目注册招标人统一社会信用代码没有必填，处理下？';
+const TEXT = '麻烦帮看下示例项目 B项目建设工程项目注册招标人统一社会信用代码没有必填，处理下？';
 
 // 用例 1：刚到的私聊 direct，静默期内普通扫描不处理
 addConversation('1_c1', 1);

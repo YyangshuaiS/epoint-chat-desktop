@@ -23,7 +23,7 @@ store.run("INSERT INTO settings (key, value) VALUES ('myUserId', ?)", myUserId);
 store.run("INSERT INTO settings (key, value) VALUES ('selfName', ?)", '张工');
 
 const config = {
-  projects: [{ id: 'huaian', name: '淮安', aliases: ['淮安'], keywords: ['E3208000'] }],
+  projects: [{ id: 'demo-a', name: '示例项目 A', aliases: ['示例项目 A'], keywords: ['DEMOA001'] }],
   historyWeakHours: 24,
   historyDirectHours: 72,
   idleExpireDays: 7,
@@ -110,7 +110,7 @@ const HOUR = 3600 * 1000;
 const DAY = 24 * HOUR;
 
 // ---- 1. 普通群 @我：直接找我，建卡 ----
-addConversation({ id: '3_g1', title: '淮安项目组' });
+addConversation({ id: '3_g1', title: '示例项目 A项目组' });
 addMessage({
   conversationId: '3_g1',
   text: '@张工 上传附件报 500，看一下',
@@ -138,7 +138,7 @@ const detail = todos.open(open[0].id);
 check('详情消息按 sent_time 升序', detail.messages.map((m) => m.sentTime).sort((a, b) => a - b).join(','), detail.messages.map((m) => m.sentTime).join(','));
 
 // ---- 3. 同群独立请求：允许并存 ----
-addMessage({ conversationId: '3_g1', text: '[new] 临沂标段登录一直转圈，麻烦看下', sentTime: now - 20 * 60000 });
+addMessage({ conversationId: '3_g1', text: '[new] 示例项目 B标段登录一直转圈，麻烦看下', sentTime: now - 20 * 60000 });
 result = await drain();
 check('独立请求新建第 2 张卡', result.created, 1);
 check('同群两张活跃卡并存', todos.list({ status: 'open' }).length, 2);
@@ -213,9 +213,9 @@ check('计数接口可用', typeof todos.counts().open, 'number');
 
 
 // ---- 13. 私聊/群组分类与单事项快捷忽略 ----
-addConversation({ id: '1_private', title: '黄钦' });
+addConversation({ id: '1_private', title: '张三' });
 addMessage({ conversationId: '1_private', text: '麻烦帮我看下这个样式问题', sentTime: now - 2 * HOUR });
-addConversation({ id: '3_quick', title: '临沂档案沟通群' });
+addConversation({ id: '3_quick', title: '示例项目 B档案沟通群' });
 addMessage({ conversationId: '3_quick', text: '@张工 上传电子件的 SQL 麻烦看下', sentTime: now - 2 * HOUR, mentionedIds: myUserId });
 result = await drain();
 const privateCard = todos.list({ status: 'all' }).find((item) => item.conversationId === '1_private');
@@ -226,7 +226,7 @@ check('群组快捷忽略夹具已生成事项', Boolean(quickCard), true);
 const dismissed = todos.dismiss(quickCard.id, { scope: 'todo', days: 0, reason: '列表快捷忽略' });
 check('快捷忽略只更新当前事项状态', dismissed.todo.status, 'dismissed');
 check('快捷忽略记录单事项范围', dismissed.suppression.scope, 'todo');
-check('忽略规则显示事项与来源名', todos.listSuppressions().find((item) => item.id === dismissed.suppression.id).targetLabel.includes('临沂档案沟通群'), true);
+check('忽略规则显示事项与来源名', todos.listSuppressions().find((item) => item.id === dismissed.suppression.id).targetLabel.includes('示例项目 B档案沟通群'), true);
 const quickRule = store.get('SELECT * FROM todo_suppressions WHERE id = ?', dismissed.suppression.id);
 check('单事项规则按 todoId 匹配', Boolean(matchSuppression([quickRule], { conversationId: quickCard.conversationId, todoId: quickCard.id })), true);
 check('单事项规则不按 conversationId 误匹配', matchSuppression([quickRule], { conversationId: quickCard.id, todoId: 'another-todo' }), null);
@@ -248,7 +248,7 @@ check('私聊分类有数据且类型全部正确', privateOnly.length > 0 && pr
 check('群组分类有数据且类型全部正确', groupOnly.length > 0 && groupOnly.every((item) => Number(item.conversationType) === 3), true);
 
 // ---- 14. 建卡时保留同会话历史上下文（页面地址不能丢） ----
-addConversation({ id: '3_ctx', title: '淮安客服交流群' });
+addConversation({ id: '3_ctx', title: '示例项目 A客服交流群' });
 const historyUid = addMessage({
   conversationId: '3_ctx',
   text: '申请发票页面不显示信用代码，页面地址 https://ggzy.example/fapiao/SanFangKaiPiao',

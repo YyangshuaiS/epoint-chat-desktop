@@ -38,8 +38,8 @@ check('设置页有「按人员归属项目」开关', CONFIG_FIELDS.some((field
 check('默认不内置任何项目', baseConfig.projects, []);
 
 const projectsForConfig = [
-  { id: 'huaian', name: '淮安', members: ['张三', { userId: 'u_lisi', name: '李四' }] },
-  { id: 'linyi', name: '临沂', members: ['王五'] }
+  { id: 'demo-a', name: '示例项目 A', members: ['张三', { userId: 'u_lisi', name: '李四' }] },
+  { id: 'demo-b', name: '示例项目 B', members: ['王五'] }
 ];
 const patched = applyConfigPatch(baseConfig, { projects: projectsForConfig });
 check('members 写入无错误', patched.errors, []);
@@ -51,29 +51,29 @@ check('members 非数组报错', badMembers.errors.length, 1);
 // ---------------------------------------------------------------- 2. 索引
 const projects = [
   {
-    id: 'huaian',
-    name: '淮安',
-    aliases: ['淮安'],
-    keywords: ['E3208000'],
+    id: 'demo-a',
+    name: '示例项目 A',
+    aliases: ['示例项目 A'],
+    keywords: ['DEMOA001'],
     members: ['张三', { userId: 'u_lisi', name: '李四', aliases: ['李工'] }]
   },
-  { id: 'linyi', name: '临沂', aliases: ['临沂'], keywords: ['SDGP37'], members: ['王五'] }
+  { id: 'demo-b', name: '示例项目 B', aliases: ['示例项目 B'], keywords: ['DEMOB001'], members: ['王五'] }
 ];
 const list = memberListOf(projects[0]);
 check('成员数量', list.length, 2);
 check('字符串成员键', list[0].keys, ['张三']);
 check('对象成员键含别名', list[1].keys.slice().sort(), ['u_lisi', '李工', '李四'].sort());
 const index = buildMemberIndex(projects);
-check('姓名可命中项目', index.byKey.get('张三').project.id, 'huaian');
-check('userId 可命中项目', index.byKey.get('u_lisi').project.id, 'huaian');
-check('别名命中项目', index.byKey.get('李工').project.id, 'huaian');
+check('姓名可命中项目', index.byKey.get('张三').project.id, 'demo-a');
+check('userId 可命中项目', index.byKey.get('u_lisi').project.id, 'demo-a');
+check('别名命中项目', index.byKey.get('李工').project.id, 'demo-a');
 check('未配置的人不命中', index.byKey.get('赵六'), undefined);
 
 const conflictIndex = buildMemberIndex([
-  { id: 'huaian', name: '淮安', members: ['张三'] },
-  { id: 'linyi', name: '临沂', members: ['张三'] }
+  { id: 'demo-a', name: '示例项目 A', members: ['张三'] },
+  { id: 'demo-b', name: '示例项目 B', members: ['张三'] }
 ]);
-check('重复配置先配先得', conflictIndex.byKey.get('张三').project.id, 'huaian');
+check('重复配置先配先得', conflictIndex.byKey.get('张三').project.id, 'demo-a');
 check('记录人员冲突', conflictIndex.conflicts.length, 1);
 
 // ---------------------------------------------------------------- 3. 会话判定
@@ -109,20 +109,20 @@ const MINUTE = 60 * 1000;
 addConversation({ id: '1_u_lisi', type: 1, title: '李四', unread: 1 });
 addMessage({ conversationId: '1_u_lisi', senderId: 'u_lisi', senderName: '李四', text: '登录报错，帮忙看下', sentTime: now - 20 * MINUTE });
 let resolved = resolveProjectByPeople({ projects, conversation: conversationOf('1_u_lisi'), store });
-check('私聊按对方 userId 归属', resolved && resolved.project.id, 'huaian');
+check('私聊按对方 userId 归属', resolved && resolved.project.id, 'demo-a');
 check('私聊归属来源', resolved && resolved.detail, '私聊对方');
 check('私聊命中人员名', resolved && resolved.memberLabel, '李四');
 
 // 3.1b 私聊：库里 userId 大小写与配置不一致也要命中
 addConversation({ id: '1_U_LISI', type: 1, title: '李四', unread: 1 });
 resolved = resolveProjectByPeople({ projects, conversation: conversationOf('1_U_LISI'), store });
-check('userId 匹配不区分大小写', resolved && resolved.project.id, 'huaian');
+check('userId 匹配不区分大小写', resolved && resolved.project.id, 'demo-a');
 
 // 3.2 私聊：只有标题姓名
 addConversation({ id: '1_u_zhangsan', type: 1, title: '张三', unread: 1 });
 addMessage({ conversationId: '1_u_zhangsan', senderId: 'u_zhangsan', senderName: '张三', text: '页面打不开', sentTime: now - 20 * MINUTE });
 resolved = resolveProjectByPeople({ projects, conversation: conversationOf('1_u_zhangsan'), store });
-check('私聊按对方姓名归属', resolved && resolved.project.id, 'huaian');
+check('私聊按对方姓名归属', resolved && resolved.project.id, 'demo-a');
 
 // 3.3 群聊：当前消息发送者
 addConversation({ id: '3_g1', type: 3, title: '项目管理群' });
@@ -132,11 +132,11 @@ resolved = resolveProjectByPeople({
   message: { senderId: 'u_lisi', senderName: '李四' },
   store
 });
-check('群聊按消息发送者归属', resolved && resolved.project.id, 'huaian');
+check('群聊按消息发送者归属', resolved && resolved.project.id, 'demo-a');
 check('群聊发送者来源', resolved && resolved.detail, '群消息发送者');
 
 // 3.4 群聊：发送者没配，但群里有人（王五）发过言
-addConversation({ id: '3_g2', type: 3, title: '临沂协作群' });
+addConversation({ id: '3_g2', type: 3, title: '示例项目 B协作群' });
 addMessage({ conversationId: '3_g2', senderId: 'u_wangwu', senderName: '王五', text: '招标文件下载不了', sentTime: now - 30 * MINUTE });
 resolved = resolveProjectByPeople({
   projects,
@@ -144,7 +144,7 @@ resolved = resolveProjectByPeople({
   message: { senderId: 'u_other', senderName: '赵六' },
   store
 });
-check('群聊按群内成员归属', resolved && resolved.project.id, 'linyi');
+check('群聊按群内成员归属', resolved && resolved.project.id, 'demo-b');
 check('群内成员来源', resolved && resolved.detail, '群内成员');
 const memberKeys = conversationMemberKeys(store, conversationOf('3_g2'));
 check('群成员键包含发言人', memberKeys.includes('王五'), true);
@@ -154,11 +154,11 @@ addConversation({ id: '3_g3', type: 3, title: '技术交流群' });
 resolved = resolveProjectForMessage({
   projects,
   conversation: conversationOf('3_g3'),
-  message: { text: '淮安标段 E3208000 报错' },
+  message: { text: '示例项目 A标段 DEMOA001 报错' },
   store
 });
 check('无人员命中退回文本', resolved && resolved.source, 'text');
-check('文本命中项目', resolved && resolved.project.id, 'huaian');
+check('文本命中项目', resolved && resolved.project.id, 'demo-a');
 resolved = resolveProjectForMessage({ projects, conversation: conversationOf('3_g3'), message: { text: '今天天气不错' }, store });
 check('都没有命中返回 null', resolved, null);
 
@@ -187,7 +187,7 @@ const llm = {
       title: '登录报错',
       summary: String(item.message.text || '').slice(0, 80),
       // 故意给一个错误的项目，验证"按人员归属"不会被模型覆盖
-      project: 'wuxi',
+      project: 'demo-c',
       category: 'bug',
       priority: 'normal',
       topicKey: 'login-fail',
@@ -210,37 +210,37 @@ async function drain(options = {}) {
 let result = await drain();
 check('私聊事项建卡成功', result.created >= 1, true);
 const privateCard = todos.list({ status: 'open' }).find((item) => item.conversationId === '1_u_lisi');
-check('私聊事项归属到人员配置的项目', privateCard && privateCard.project, 'huaian');
+check('私聊事项归属到人员配置的项目', privateCard && privateCard.project, 'demo-a');
 check('私聊事项记录归属来源', privateCard && privateCard.projectSource, 'member');
 check('私聊事项记录命中人员', privateCard && privateCard.projectMember, '李四');
 
-// 群聊里王五发言（临沂）→ 事项归属临沂
+// 群聊里王五发言（示例项目 B）→ 事项归属示例项目 B
 addMessage({ conversationId: '3_g2', senderId: 'u_wangwu', senderName: '王五', text: '这个标段页面又打不开了，麻烦处理一下', sentTime: now - 10 * MINUTE });
 result = await drain();
 const groupCard = todos.list({ status: 'open' }).find((item) => item.conversationId === '3_g2');
-check('群聊事项归属到群成员的项目', groupCard && groupCard.project, 'linyi');
+check('群聊事项归属到群成员的项目', groupCard && groupCard.project, 'demo-b');
 check('群聊事项记录归属来源', groupCard && groupCard.projectSource, 'member');
 
 // ---------------------------------------------------------------- 5. 办理工作台定位
 const runner = new CaseRunner({ store, config, llm, logger, syncer });
 const located = runner.resolveProjectFor({ conversation: conversationOf('1_u_lisi'), text: '登录报错' });
-check('办理按人员定位项目', located.project && located.project.id, 'huaian');
+check('办理按人员定位项目', located.project && located.project.id, 'demo-a');
 check('办理定位来源为人员', located.source, 'member');
-const textLocated = runner.resolveProjectFor({ conversation: conversationOf('3_g3'), text: '临沂 SDGP37 的问题' });
-check('办理无人员时退回文本', textLocated.project && textLocated.project.id, 'linyi');
+const textLocated = runner.resolveProjectFor({ conversation: conversationOf('3_g3'), text: '示例项目 B DEMOB001 的问题' });
+check('办理无人员时退回文本', textLocated.project && textLocated.project.id, 'demo-b');
 const caseItem = runner.createFromTodo(privateCard.id);
 check('办理上下文记录项目来源', caseItem && caseItem.context.projectSource, 'member');
-check('办理上下文记录项目', caseItem && caseItem.projectId, 'huaian');
+check('办理上下文记录项目', caseItem && caseItem.projectId, 'demo-a');
 
 // 5.1 存量事项按人员配置回填（幂等）
 store.run(
-  "UPDATE todos SET project_id = 'wuxi', project_source = 'model', project_member = '' WHERE id = ?",
+  "UPDATE todos SET project_id = 'demo-c', project_source = 'model', project_member = '' WHERE id = ?",
   privateCard.id
 );
 let backfill = items.backfillProjectByPeople();
 check('存量事项按人员纠正项目', backfill.updated >= 1, true);
 const fixed = todos.get(privateCard.id);
-check('纠正后的项目', fixed.project, 'huaian');
+check('纠正后的项目', fixed.project, 'demo-a');
 check('纠正后的来源', fixed.projectSource, 'member');
 check('纠正后记录人员', fixed.projectMember, '李四');
 backfill = items.backfillProjectByPeople();
