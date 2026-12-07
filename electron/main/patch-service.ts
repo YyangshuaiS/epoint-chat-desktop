@@ -2,7 +2,7 @@
  * EpointMsg 客户端 app.asar 补丁 GUI 服务封装。
  * 复用 scripts/patch-mcp/{asar,patches,client-detect,validate}.js。
  */
-import { renameSync, unlinkSync, copyFileSync } from 'node:fs';
+import { renameSync, unlinkSync, copyFileSync } from '../../scripts/patch-mcp/raw-fs.js';
 import { readAsar, writeAsar, readText, backupAsar, listBackups, exists } from '../../scripts/patch-mcp/asar.js';
 import { PATCHES, applyEdit } from '../../scripts/patch-mcp/patches.js';
 import { detectClient, inspectClientRunning, stopClient } from '../../scripts/patch-mcp/client-detect.js';
@@ -13,12 +13,12 @@ function normalizeEol(text: string) {
   return { work: text.replace(/\r\n/g, '\n'), eol };
 }
 
-function getClient(configuredDir?: string) {
-  return detectClient(configuredDir || process.env.EPOINT_MSG_DIR);
+function getClient(configuredDir?: string, mcpPort?: number) {
+  return detectClient(configuredDir || process.env.EPOINT_MSG_DIR, { mcpPort });
 }
 
-export async function inspectPatch(configuredDir?: string) {
-  const client = getClient(configuredDir);
+export async function inspectPatch(configuredDir?: string, mcpPort?: number) {
+  const client = getClient(configuredDir, mcpPort);
   if (!client) {
     return {
       detected: false,
@@ -60,7 +60,7 @@ export async function inspectPatch(configuredDir?: string) {
     });
   }
 
-  const running = await inspectClientRunning();
+  const running = await inspectClientRunning({ clientDir: client.dir, mcpPort });
   const backups = listBackups(client.dir);
 
   return {
@@ -80,56 +80,80 @@ export async function inspectPatch(configuredDir?: string) {
 
 export async function applyPatch({
   configuredDir,
+  mcpPort,
   dryRun = false,
   force = false
 }: {
   configuredDir?: string;
+  mcpPort?: number;
   dryRun?: boolean;
   force?: boolean;
 }) {
-  const client = getClient(configuredDir);
+  const client = getClient(configuredDir, mcpPort);
   if (!client) throw new Error('未找到 EpointMsg 客户端安装目录（需要 resources/app.asar）');
 
-  const running = await inspectClientRunning();
+  const running = await inspectClientRunning({ clientDir: client.dir, mcpPort });
   if (running.running && !dryRun) {
     if (!force) {
       throw new Error('EpointMsg 客户端正在运行中，请先退出客户端或勾选强制关闭后重试');
     }
-    await stopClient();
+    await stopClient({ clientDir: client.dir, mcpPort });
     await new Promise((r) => setTimeout(r, 800));
   }
 
   const asar = readAsar(client.asar);
-  const edits: Array<{ path: string; newText: string }> = [];
+  const overrides = new Map<string, Buffer>();
   const logs: string[] = [];
 
   for (const patch of PATCHES) {
     const entry = asar.entries.find((item: { path: string }) => item.path === patch.file);
     if (!entry) throw new Error(`找不到 ${patch.file}，当前客户端版本可能不兼容`);
     const raw = readText(asar, entry);
-    const { work, eol } = normalizeEol(raw);
-    const result = applyEdit(work, patch);
-    if (result.skipped) {
+    const alreadyApplied = patch.applied(raw);
+    const alreadyUpgraded = alreadyApplied && patch.upgraded ? patch.upgraded(raw) : alreadyApplied;
+    if (alreadyApplied && alreadyUpgraded) {
       logs.push(`跳过 ${patch.file}（已是最新版本）`);
       continue;
     }
-    edits.push({ path: patch.file, newText: result.text.replace(/\n/g, eol) });
-    logs.push(`已修改 ${patch.file}`);
+    const { work, eol } = normalizeEol(raw);
+    let text = work;
+    const appliedEdits: string[] = [];
+    for (const edit of patch.edits || []) {
+      const result = applyEdit(text, edit);
+      if (!result.ok) {
+        throw new Error(`补丁锚点缺失（${patch.file} · ${edit.name}），当前客户端版本可能已升级`);
+      }
+      if (result.text === text) {
+        throw new Error(`补丁写入无效（${patch.file} · ${edit.name}）`);
+      }
+      text = result.text;
+      appliedEdits.push(edit.name);
+    }
+    const restored = eol === '\r\n' ? text.replace(/\n/g, '\r\n') : text;
+    overrides.set(patch.file, Buffer.from(restored, 'utf8'));
+    logs.push(`已修改 ${patch.file}（${appliedEdits.join('、')}）`);
   }
 
-  if (!edits.length) {
+  if (!overrides.size) {
     return { ok: true, dryRun, changed: 0, logs, message: '补丁已是最新，无需更新' };
   }
 
   const staging = `${client.asar}.tmp.${process.pid}`;
-  writeAsar(asar, edits, staging);
+  writeAsar(staging, overrides, client.asar);
   try {
-    const check = validateAsar(staging, PATCHES, { expectedEntries: asar.entries.length });
+    const check = validateAsar(staging, {
+      expectEntries: asar.entries.length,
+      patchMarks: [
+        { file: '/src/modules/mcp/mcp-tools.js', marks: ["name: 'send_message'", 'mcp:send-message'] },
+        { file: '/src/modules/mcp/mcp.render.js', marks: ['sendMessageFromSDK', 'mcp:send-message'] },
+        { file: '/src/modules/mcp/mcp-allowlist.js', marks: ['isSendAllowed', 'mcpSendAllowlist'] }
+      ]
+    });
     if (!check.ok) {
       throw new Error(`补丁产物校验失败：${check.errors.join('；')}`);
     }
     if (dryRun) {
-      return { ok: true, dryRun: true, changed: edits.length, logs, message: '演练校验通过（未修改真实客户端）' };
+      return { ok: true, dryRun: true, changed: overrides.size, logs, message: '演练校验通过（未修改真实客户端）' };
     }
     const backupPath = backupAsar(client.asar, client.dir);
     try {
@@ -140,7 +164,7 @@ export async function applyPatch({
     return {
       ok: true,
       dryRun: false,
-      changed: edits.length,
+      changed: overrides.size,
       backupPath,
       logs,
       message: '补丁已应用，重新启动 EpointMsg 客户端即可生效'
@@ -156,11 +180,11 @@ export async function applyPatch({
   }
 }
 
-export async function revertPatch(configuredDir?: string) {
-  const client = getClient(configuredDir);
+export async function revertPatch(configuredDir?: string, mcpPort?: number) {
+  const client = getClient(configuredDir, mcpPort);
   if (!client) throw new Error('未找到 EpointMsg 客户端安装目录');
 
-  const running = await inspectClientRunning();
+  const running = await inspectClientRunning({ clientDir: client.dir, mcpPort });
   if (running.running) {
     throw new Error('回滚前请先完全退出 EpointMsg 客户端');
   }

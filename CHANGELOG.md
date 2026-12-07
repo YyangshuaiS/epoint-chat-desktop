@@ -1,5 +1,15 @@
 # 更新日志
 
+## v0.2.1 (2026-12-07)
+
+### 问题修复
+- **修复 EpointMsg 补丁在打包版中检测失败与打补丁异常**：Electron 主进程新增 `original-fs` 封装（`scripts/patch-mcp/raw-fs.js`），绕过 Electron 对外部 `app.asar` 的虚拟文件系统劫持；修正 `patch-service` 中 `applyEdit`、`writeAsar`、`validateAsar` 调用签名，并在设置页直接展示真实检测错误与快捷「选择安装目录」入口。
+- **增强 EpointMsg 安装目录自动探测**：当常见路径未命中时，自动按监听 MCP 端口的运行进程目录、EpointMsg/新点进程路径、Windows 注册表卸载项反查安装目录，并兼容误选 `resources` 子目录或 `app.asar` 文件。
+- **修复「人员与项目归属」重启后丢失**：修复「保存运行配置」与「项目管理 → 保存项目」用旧快照覆写 `projects[].members` 的问题，并在后端 `updateConfig` 增加未传 `members` 时自动保留原成员的兜底保护，同时修正前端保存提示字段。
+
+### 界面优化
+- **优化设置页宽屏布局与按钮防换行**：设置页内容区由 `max-w-4xl` 放宽至 `max-w-6xl` 并将滚动条移至窗口最右侧；为「项目管理」「Agent 配置」「发送补丁」等操作按钮统一补充 `whitespace-nowrap shrink-0`，解决全屏或窄宽下按钮文字折行问题。
+
 ## v0.2.0 (2026-12-06)
 
 ### 新功能

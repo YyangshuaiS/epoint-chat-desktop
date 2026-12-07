@@ -1,6 +1,6 @@
 {
   "name": "epoint-chat-desktop",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "新点即时通讯智能排查工作台（桌面版）",

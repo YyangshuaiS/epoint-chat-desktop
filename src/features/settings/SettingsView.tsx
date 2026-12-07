@@ -31,6 +31,7 @@ export function SettingsView() {
   const [fetchingModels, setFetchingModels] = useState(false);
   const [remoteModels, setRemoteModels] = useState<string[]>([]);
   const [patchInfo, setPatchInfo] = useState<any>(null);
+  const [patchError, setPatchError] = useState('');
   const [patchBusy, setPatchBusy] = useState('');
   const [fields, setFields] = useState<FieldSpec[]>([]);
   const [values, setValues] = useState<Record<string, any>>({});
@@ -40,6 +41,7 @@ export function SettingsView() {
   const [newBinding, setNewBinding] = useState({ projectId: '', name: '', aliases: '' });
   const [sensitiveText, setSensitiveText] = useState('');
   const [saving, setSaving] = useState(false);
+  const [projectsRefreshKey, setProjectsRefreshKey] = useState(0);
 
   const loadAll = async () => {
     try {
@@ -59,12 +61,14 @@ export function SettingsView() {
     }
   };
 
-  const loadPatch = async () => {
+  const loadPatch = async (clientDirOverride?: string) => {
     try {
-      const info = await invoke<any>('patch.inspect');
+      setPatchError('');
+      const targetDir = clientDirOverride !== undefined ? clientDirOverride : values.clientDir;
+      const info = await invoke<any>('patch.inspect', targetDir ? { clientDir: targetDir } : {});
       setPatchInfo(info);
-    } catch {
-      /* ignore */
+    } catch (e) {
+      setPatchError(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -159,12 +163,15 @@ export function SettingsView() {
   const handleSaveConfig = async () => {
     setSaving(true);
     try {
-      const res = await invoke<any>('updateConfig', { values });
+      // 剔除由独立卡片管理的数组配置，避免用旧快照覆写「项目管理」「人员与项目归属」「自定义 Agent」
+      const { projects: _projects, customAgents: _customAgents, followupTemplates: _templates, ...scalarValues } = values;
+      const res = await invoke<any>('updateConfig', { values: scalarValues });
       if (res?.ok === false) {
         notify('error', res.error || '保存失败');
       } else {
         notify('success', res?.restart?.length ? `已保存（${res.restart.join('、')} 需重启应用生效）` : '运行配置已热生效');
         await refreshStatus();
+        await loadPatch(scalarValues.clientDir || '');
       }
     } catch (e) {
       notify('error', e instanceof Error ? e.message : String(e));
@@ -176,8 +183,10 @@ export function SettingsView() {
   const handleSaveBindings = async (next: MemberBinding[]) => {
     try {
       const res = await invoke<any>('saveMemberBindings', { bindings: next });
-      setBindings(res?.memberBindings || next);
-      notify('success', `人员与项目绑定已保存（回填 ${res?.reassigned?.updated || 0} 条事项）`);
+      setBindings(res?.bindings || res?.memberBindings || next);
+      setProjectsRefreshKey((n) => n + 1);
+      const updatedCount = res?.backfill?.updated ?? res?.reassigned?.updated ?? 0;
+      notify('success', `人员与项目绑定已保存（回填 ${updatedCount} 条事项）`);
     } catch (e) {
       notify('error', e instanceof Error ? e.message : String(e));
     }
@@ -202,6 +211,9 @@ export function SettingsView() {
     });
     if (!res.canceled && res.path) {
       setValues((v) => ({ ...v, [key]: res.path }));
+      if (key === 'clientDir') {
+        await loadPatch(res.path);
+      }
     }
   };
 
@@ -215,24 +227,25 @@ export function SettingsView() {
   };
 
   return (
-    <div className="flex-1 overflow-y-auto p-6 space-y-6 max-w-4xl mx-auto w-full">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-[18px] font-semibold">系统设置</h1>
-          <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
-            桌面版独立运行配置 · 数据库：{paths.dbPath || '~/.epoint-chat-desktop/panel.db'}
-          </p>
+    <div className="flex-1 overflow-y-auto">
+      <div className="p-6 space-y-6 max-w-6xl mx-auto w-full">
+        <div className="flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="text-[18px] font-semibold">系统设置</h1>
+            <p className="text-[12px] truncate" style={{ color: 'var(--text-muted)' }}>
+              桌面版独立运行配置 · 数据库：{paths.dbPath || '~/.epoint-chat-desktop/panel.db'}
+            </p>
+          </div>
+          <button
+            onClick={handleSaveConfig}
+            disabled={saving}
+            className="flex items-center gap-1.5 px-3.5 h-8 rounded-md text-[12px] font-medium text-white cursor-pointer whitespace-nowrap shrink-0"
+            style={{ backgroundColor: 'var(--brand)' }}
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>{saving ? '保存中…' : '保存运行配置'}</span>
+          </button>
         </div>
-        <button
-          onClick={handleSaveConfig}
-          disabled={saving}
-          className="flex items-center gap-1.5 px-3.5 h-8 rounded-md text-[12px] font-medium text-white cursor-pointer"
-          style={{ backgroundColor: 'var(--brand)' }}
-        >
-          <Save className="w-3.5 h-3.5" />
-          <span>{saving ? '保存中…' : '保存运行配置'}</span>
-        </button>
-      </div>
 
       {/* DeepSeek 官方 API Key */}
       <section className="p-4 rounded-xl border space-y-3" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
@@ -448,10 +461,10 @@ export function SettingsView() {
             <Wrench className="w-4 h-4" style={{ color: 'var(--brand)' }} />
             <span>EpointMsg 客户端发送补丁</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
             <button
-              onClick={loadPatch}
-              className="flex items-center gap-1 px-2.5 h-7 rounded text-[12px] border hover:bg-[var(--bg-hover)] cursor-pointer"
+              onClick={() => loadPatch(values.clientDir || '')}
+              className="flex items-center gap-1 px-2.5 h-7 rounded text-[12px] border hover:bg-[var(--bg-hover)] cursor-pointer whitespace-nowrap shrink-0"
               style={{ borderColor: 'var(--border-subtle)' }}
             >
               <RefreshCw className="w-3 h-3" /> 刷新检测
@@ -460,7 +473,10 @@ export function SettingsView() {
               onClick={async () => {
                 setPatchBusy('dry');
                 try {
-                  const res = await invoke<any>('patch.apply', { dryRun: true });
+                  const res = await invoke<any>('patch.apply', {
+                    clientDir: values.clientDir || patchInfo?.clientDir || '',
+                    dryRun: true
+                  });
                   notify('success', res?.message || '演练校验通过');
                 } catch (e) {
                   notify('error', e instanceof Error ? e.message : String(e));
@@ -469,7 +485,7 @@ export function SettingsView() {
                 }
               }}
               disabled={Boolean(patchBusy) || !patchInfo?.detected}
-              className="px-2.5 h-7 rounded text-[12px] border hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
+              className="px-2.5 h-7 rounded text-[12px] border hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
               style={{ borderColor: 'var(--border-subtle)' }}
             >
               {patchBusy === 'dry' ? '校验中…' : '演练校验'}
@@ -479,9 +495,13 @@ export function SettingsView() {
                 if (!window.confirm('应用补丁会先自动备份 app.asar；若客户端正在运行将尝试结束进程。确认继续？')) return;
                 setPatchBusy('apply');
                 try {
-                  const res = await invoke<any>('patch.apply', { dryRun: false, force: true });
+                  const res = await invoke<any>('patch.apply', {
+                    clientDir: values.clientDir || patchInfo?.clientDir || '',
+                    dryRun: false,
+                    force: true
+                  });
                   notify('success', res?.message || '补丁已应用');
-                  await loadPatch();
+                  await loadPatch(values.clientDir || patchInfo?.clientDir || '');
                 } catch (e) {
                   notify('error', e instanceof Error ? e.message : String(e));
                 } finally {
@@ -489,7 +509,7 @@ export function SettingsView() {
                 }
               }}
               disabled={Boolean(patchBusy) || !patchInfo?.detected}
-              className="px-2.5 h-7 rounded text-[12px] font-medium text-white disabled:opacity-50 cursor-pointer"
+              className="px-2.5 h-7 rounded text-[12px] font-medium text-white disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
               style={{ backgroundColor: 'var(--brand)' }}
             >
               {patchBusy === 'apply' ? '应用中…' : patchInfo?.needsUpgrade ? '升级补丁' : '一键打补丁'}
@@ -500,9 +520,11 @@ export function SettingsView() {
                   if (!window.confirm('确定从最近一次备份恢复 app.asar？（需先关闭客户端）')) return;
                   setPatchBusy('revert');
                   try {
-                    const res = await invoke<any>('patch.revert');
+                    const res = await invoke<any>('patch.revert', {
+                      clientDir: values.clientDir || patchInfo?.clientDir || ''
+                    });
                     notify('success', res?.message || '已回滚');
-                    await loadPatch();
+                    await loadPatch(values.clientDir || patchInfo?.clientDir || '');
                   } catch (e) {
                     notify('error', e instanceof Error ? e.message : String(e));
                   } finally {
@@ -510,7 +532,7 @@ export function SettingsView() {
                   }
                 }}
                 disabled={Boolean(patchBusy)}
-                className="flex items-center gap-1 px-2.5 h-7 rounded text-[12px] border hover:bg-[var(--danger-soft)] text-[var(--danger)] cursor-pointer"
+                className="flex items-center gap-1 px-2.5 h-7 rounded text-[12px] border hover:bg-[var(--danger-soft)] text-[var(--danger)] cursor-pointer whitespace-nowrap shrink-0"
                 style={{ borderColor: 'var(--border-subtle)' }}
               >
                 <RotateCcw className="w-3 h-3" /> 回滚
@@ -519,9 +541,29 @@ export function SettingsView() {
           </div>
         </div>
 
-        {!patchInfo?.detected ? (
-          <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
-            未检测到 EpointMsg 安装目录，请在上方「通讯客户端安装目录」中手动选择。
+        {patchError ? (
+          <div className="text-[12px]" style={{ color: 'var(--danger)' }}>
+            补丁检测失败：{patchError}
+          </div>
+        ) : !patchInfo?.detected ? (
+          <div className="flex items-center justify-between gap-2 text-[12px]" style={{ color: 'var(--text-muted)' }}>
+            <span>未检测到 EpointMsg 安装目录（需包含 resources/app.asar），可点击右侧手动选择安装目录。</span>
+            <button
+              onClick={async () => {
+                const picked = await invoke<{ canceled: boolean; path: string }>('dialog.pickDirectory', {
+                  title: '选择 EpointMsg 客户端安装目录',
+                  defaultPath: values.clientDir || paths.clientDir || ''
+                });
+                if (picked.canceled || !picked.path) return;
+                setValues((v) => ({ ...v, clientDir: picked.path }));
+                await invoke<any>('updateConfig', { values: { clientDir: picked.path } });
+                await loadPatch(picked.path);
+              }}
+              className="flex items-center gap-1 px-2.5 h-7 rounded text-[12px] border hover:bg-[var(--bg-hover)] shrink-0 cursor-pointer"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+            >
+              <FolderOpen className="w-3.5 h-3.5" /> 选择安装目录
+            </button>
           </div>
         ) : (
           <div className="space-y-2 text-[12px]">
@@ -554,7 +596,7 @@ export function SettingsView() {
       </section>
 
       {/* 项目管理：目录、Agent 启动目录、导入 */}
-      <ProjectsSection onSaved={loadAll} />
+      <ProjectsSection onSaved={loadAll} refreshKey={projectsRefreshKey} />
 
       {/* Agent 自动检测（只读） */}
       <AgentsSection />
@@ -651,6 +693,7 @@ export function SettingsView() {
           style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
         />
       </section>
+      </div>
     </div>
   );
 }

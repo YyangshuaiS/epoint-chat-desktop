@@ -275,7 +275,7 @@ export function createApi(deps) {
 
     /** 设置页：可编辑配置项（白名单）+ 只读诊断。 */
     async getSettings() {
-      const client = detectClientDir(config.clientDir);
+      const client = detectClientDir(config.clientDir, { mcpPort: config.mcpPort });
       return {
         fields: CONFIG_FIELDS.map((field) => ({
           key: field.key,
@@ -366,15 +366,32 @@ export function createApi(deps) {
     /** 保存运行配置：只认白名单字段，热生效；dataDir/dbPath 需重载插件。 */
     async updateConfig(args) {
       const patch = (args && (args.values || args.patch)) || {};
+      // 当更新 projects 且某项目未显式传 members 字段时，保留原同 id 项目的 members，
+      // 防止「项目管理」或其它配置表单保存时把「人员与项目归属」里已配好的人员清空。
+      const normalizedPatch = { ...patch };
+      if (Array.isArray(normalizedPatch.projects)) {
+        const existingMembersById = new Map(
+          (config.projects || []).map((project) => [project.id, project.members || []])
+        );
+        normalizedPatch.projects = normalizedPatch.projects.map((item) => {
+          if (item && typeof item === 'object' && !Object.prototype.hasOwnProperty.call(item, 'members')) {
+            const id = String(item.id || '').trim();
+            if (id && existingMembersById.has(id)) {
+              return { ...item, members: existingMembersById.get(id) };
+            }
+          }
+          return item;
+        });
+      }
       // 模型路由要么整对留空（跟随默认），要么成对出现，避免只固定一半而静默失效
-      if ('llmProvider' in patch || 'llmModel' in patch) {
-        const nextProvider = 'llmProvider' in patch ? String(patch.llmProvider || '').trim() : String(config.llmProvider || '').trim();
-        const nextModel = 'llmModel' in patch ? String(patch.llmModel || '').trim() : String(config.llmModel || '').trim();
+      if ('llmProvider' in normalizedPatch || 'llmModel' in normalizedPatch) {
+        const nextProvider = 'llmProvider' in normalizedPatch ? String(normalizedPatch.llmProvider || '').trim() : String(config.llmProvider || '').trim();
+        const nextModel = 'llmModel' in normalizedPatch ? String(normalizedPatch.llmModel || '').trim() : String(config.llmModel || '').trim();
         if (nextProvider && !nextModel) {
           return { ok: false, error: '选了模型提供方就必须选模型；两个都留空表示跟随 DSH 默认模型' };
         }
       }
-      const outcome = applyConfigPatch(config, patch);
+      const outcome = applyConfigPatch(config, normalizedPatch);
       if (outcome.errors.length) {
         return { ok: false, error: outcome.errors.join('；'), errors: outcome.errors };
       }
@@ -675,7 +692,7 @@ function publicProjects(config) {
 /** 补丁状态检测：看客户端 mcp-tools.js 里是否已包含 send_message。 */
 export function createPatchStatus(config) {
   return async function patchStatus() {
-    const client = detectClientDir(config.clientDir);
+    const client = detectClientDir(config.clientDir, { mcpPort: config.mcpPort });
     if (!client) {
       return { applied: false, detected: false, message: '未找到 EpointMsg 客户端安装目录' };
     }

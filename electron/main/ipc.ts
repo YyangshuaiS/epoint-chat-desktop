@@ -194,17 +194,24 @@ export function registerIpc({
       }),
 
     'patch.inspect': (args) =>
-      inspectPatch(args.clientDir ? String(args.clientDir) : String(runtime.config.clientDir || '')),
+      inspectPatch(
+        args.clientDir ? String(args.clientDir) : String(runtime.config.clientDir || ''),
+        Number(runtime.config.mcpPort) || 9527
+      ),
 
     'patch.apply': (args) =>
       applyPatch({
         configuredDir: args.clientDir ? String(args.clientDir) : String(runtime.config.clientDir || ''),
+        mcpPort: Number(runtime.config.mcpPort) || 9527,
         dryRun: Boolean(args.dryRun),
         force: Boolean(args.force)
       }),
 
     'patch.revert': (args) =>
-      revertPatch(args.clientDir ? String(args.clientDir) : String(runtime.config.clientDir || '')),
+      revertPatch(
+        args.clientDir ? String(args.clientDir) : String(runtime.config.clientDir || ''),
+        Number(runtime.config.mcpPort) || 9527
+      ),
 
     'conversation.bindProject': (args) => {
       const conversationId = String(args.conversationId || '').trim();

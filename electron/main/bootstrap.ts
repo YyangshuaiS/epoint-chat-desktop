@@ -157,7 +157,7 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
   }
 
   const resolvePaths = () => {
-    const client = detectClientDir(String(config.clientDir || ''));
+    const client = detectClientDir(String(config.clientDir || ''), { mcpPort: Number(config.mcpPort) || 9527 });
     return {
       clientDir: client ? client.dir : null,
       settingPath: detectSettingPath(String(config.settingPath || ''), client ? client.dir : null)

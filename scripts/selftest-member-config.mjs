@@ -169,6 +169,19 @@ const roundTrip = await api({
 });
 check('卡片保存与 JSON 数据能互相接续', roundTrip.ok && roundTrip.data.count, 2);
 
+// 10. 回归测试：通过 updateConfig 更新项目基础信息（未显式传 members）时，不得清空已保存的人员归属
+const projectMetaOnly = config.projects.map((project) => ({
+  id: project.id,
+  name: project.name + '（已编辑）',
+  repoProject: project.repoProject
+}));
+const metaSave = await api({ op: 'updateConfig', args: { values: { projects: projectMetaOnly } } });
+check('仅更新项目元数据成功', metaSave.ok, true);
+const afterMeta = await api({ op: 'getSettings', args: {} });
+check('仅更新项目元数据后人员归属不丢失', afterMeta.data.memberBindings.map((item) => item.label), ['张三', '李四']);
+const persistedRuntime = JSON.parse(store.get("SELECT value FROM settings WHERE key = 'runtimeConfig'").value);
+check('持久化 runtimeConfig 中人员归属保留完整', persistedRuntime.projects[0].members, ['张三', '李四']);
+
 store.close();
 rmSync(dir, { recursive: true, force: true });
 console.log('\n共 ' + failures + ' 项失败');

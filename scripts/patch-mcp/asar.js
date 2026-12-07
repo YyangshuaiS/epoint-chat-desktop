@@ -22,7 +22,7 @@ import {
   copyFileSync,
   existsSync,
   writeFileSync
-} from 'node:fs';
+} from './raw-fs.js';
 import { join, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 

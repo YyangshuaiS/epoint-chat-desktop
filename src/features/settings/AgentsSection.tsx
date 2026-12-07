@@ -82,10 +82,10 @@ export function AgentsSection() {
 
   return (
     <section className="p-4 rounded-xl border space-y-3" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
-      <div className="flex items-center justify-between gap-2">
-        <div>
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
           <div className="flex items-center gap-2 font-semibold text-[14px]">
-            <Bot className="w-4 h-4" style={{ color: 'var(--brand)' }} /> Agent 配置（自动检测 · 只读）
+            <Bot className="w-4 h-4 shrink-0" style={{ color: 'var(--brand)' }} /> Agent 配置（自动检测 · 只读）
           </div>
           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
             排查时在项目启动目录运行 Claude Code，会原生加载下列用户级配置与项目里的 CLAUDE.md、.claude、.mcp.json。敏感字段已脱敏。
@@ -94,10 +94,10 @@ export function AgentsSection() {
         <button
           onClick={load}
           disabled={loading}
-          className="flex items-center gap-1 px-2.5 h-7 rounded text-[12px] border hover:bg-[var(--bg-hover)] cursor-pointer"
+          className="flex items-center gap-1 px-2.5 h-7 rounded text-[12px] border hover:bg-[var(--bg-hover)] cursor-pointer whitespace-nowrap shrink-0"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
-          <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} /> 重新检测
+          <RefreshCw className={`w-3 h-3 shrink-0 ${loading ? 'animate-spin' : ''}`} /> 重新检测
         </button>
       </div>
 

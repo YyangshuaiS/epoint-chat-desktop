@@ -31,6 +31,8 @@ interface ProjectDraft {
   codegraphIndex?: string;
   /** 仅前端：当前检测结果。 */
   detection?: Detection | null;
+  /** 仅前端：是否通过 JSON 导入显式携带了 members（普通编辑不提交 members，避免覆写「人员与项目归属」）。 */
+  importedMembers?: boolean;
 }
 
 const inputStyle = { backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' } as const;
@@ -66,7 +68,7 @@ function normalizeLoaded(raw: any): ProjectDraft {
   };
 }
 
-export function ProjectsSection({ onSaved }: { onSaved?: () => void } = {}) {
+export function ProjectsSection({ onSaved, refreshKey = 0 }: { onSaved?: () => void; refreshKey?: number } = {}) {
   const { notify, refreshStatus } = useAppStore();
   const [list, setList] = useState<ProjectDraft[]>([]);
   const [dirty, setDirty] = useState(false);
@@ -85,6 +87,13 @@ export function ProjectsSection({ onSaved }: { onSaved?: () => void } = {}) {
   useEffect(() => {
     load();
   }, []);
+
+  useEffect(() => {
+    if (!refreshKey) return;
+    if (!dirty) {
+      load();
+    }
+  }, [refreshKey]);
 
   const patch = (index: number, change: Partial<ProjectDraft>) => {
     setList((prev) => prev.map((p, i) => (i === index ? { ...p, ...change } : p)));
@@ -122,7 +131,12 @@ export function ProjectsSection({ onSaved }: { onSaved?: () => void } = {}) {
       });
       if (picked.canceled || !picked.path) return;
       const res = await invoke<{ projects: any[] }>('projects.readImportFile', { path: picked.path });
-      const incoming = (res.projects || []).filter((p) => p && p.id).map(normalizeLoaded);
+      const incoming = (res.projects || [])
+        .filter((p) => p && p.id)
+        .map((p) => ({
+          ...normalizeLoaded(p),
+          importedMembers: Array.isArray(p.members) && p.members.length > 0
+        }));
       if (!incoming.length) {
         notify('warning', '文件里没有可导入的项目（每项需要 id）');
         return;
@@ -134,7 +148,13 @@ export function ProjectsSection({ onSaved }: { onSaved?: () => void } = {}) {
         for (const item of incoming) {
           const at = next.findIndex((p) => p.id === item.id);
           if (at >= 0) {
-            next[at] = { ...next[at], ...item };
+            // 若导入的 JSON 未提供非空 members，保留现有项目的人员归属
+            const merged = { ...next[at], ...item };
+            if (!item.importedMembers) {
+              merged.members = next[at].members;
+              merged.importedMembers = next[at].importedMembers;
+            }
+            next[at] = merged;
             updated += 1;
           } else {
             next.push(item);
@@ -168,10 +188,18 @@ export function ProjectsSection({ onSaved }: { onSaved?: () => void } = {}) {
     }
     setSaving(true);
     try {
-      const projects = list.map(({ detection, ...rest }) => ({
-        ...rest,
-        agentCwd: rest.agentCwdMode === 'manual' ? rest.agentCwd : ''
-      }));
+      const projects = list.map(({ detection, importedMembers, members, ...rest }) => {
+        const payload: Record<string, unknown> = {
+          ...rest,
+          agentCwd: rest.agentCwdMode === 'manual' ? rest.agentCwd : ''
+        };
+        // 仅当通过 JSON 导入显式携带了非空 members 时才提交 members；
+        // 否则不传 members 字段，由后端自动保留该项目在「人员与项目归属」里已保存的成员。
+        if (importedMembers) {
+          payload.members = members || [];
+        }
+        return payload;
+      });
       const res = await invoke<any>('updateConfig', { values: { projects } });
       if (res?.ok === false) {
         notify('error', res.error || '保存失败');
@@ -197,38 +225,38 @@ export function ProjectsSection({ onSaved }: { onSaved?: () => void } = {}) {
 
   return (
     <section className="p-4 rounded-xl border space-y-3" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
-      <div className="flex items-center justify-between gap-2">
-        <div>
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
           <div className="font-semibold text-[14px]">项目管理 ({list.length})</div>
           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
             项目目录填你平时运行 Claude Code 的目录；排查时将在该目录启动 Agent，自动加载其 CLAUDE.md 等配置。
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             onClick={handleImport}
-            className="flex items-center gap-1 px-2.5 h-7 rounded text-[12px] border hover:bg-[var(--bg-hover)] cursor-pointer"
+            className="flex items-center gap-1 px-2.5 h-7 rounded text-[12px] border hover:bg-[var(--bg-hover)] cursor-pointer whitespace-nowrap shrink-0"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
-            <Upload className="w-3.5 h-3.5" /> 导入 JSON
+            <Upload className="w-3.5 h-3.5 shrink-0" /> 导入 JSON
           </button>
           <button
             onClick={() => {
               setList((prev) => [...prev, newProject()]);
               setDirty(true);
             }}
-            className="flex items-center gap-1 px-2.5 h-7 rounded text-[12px] border hover:bg-[var(--bg-hover)] cursor-pointer"
+            className="flex items-center gap-1 px-2.5 h-7 rounded text-[12px] border hover:bg-[var(--bg-hover)] cursor-pointer whitespace-nowrap shrink-0"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
-            <Plus className="w-3.5 h-3.5" /> 添加项目
+            <Plus className="w-3.5 h-3.5 shrink-0" /> 添加项目
           </button>
           <button
             onClick={handleSave}
             disabled={saving || !dirty}
-            className="flex items-center gap-1 px-3 h-7 rounded text-[12px] font-medium text-white disabled:opacity-50 cursor-pointer"
+            className="flex items-center gap-1 px-3 h-7 rounded text-[12px] font-medium text-white disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
             style={{ backgroundColor: 'var(--brand)' }}
           >
-            <Save className="w-3.5 h-3.5" /> {saving ? '保存中…' : dirty ? '保存项目' : '已保存'}
+            <Save className="w-3.5 h-3.5 shrink-0" /> {saving ? '保存中…' : dirty ? '保存项目' : '已保存'}
           </button>
         </div>
       </div>
@@ -310,22 +338,22 @@ export function ProjectsSection({ onSaved }: { onSaved?: () => void } = {}) {
                     {p.agentCwdMode === 'manual' ? '手动指定' : '自动检测'}
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 shrink-0">
                   {p.agentCwdMode === 'manual' ? (
-                    <button onClick={() => patch(index, { agentCwdMode: 'auto', agentCwd: '' })} className="text-[11px] px-2 h-6 rounded border hover:bg-[var(--bg-hover)] cursor-pointer" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <button onClick={() => patch(index, { agentCwdMode: 'auto', agentCwd: '' })} className="text-[11px] px-2 h-6 rounded border hover:bg-[var(--bg-hover)] cursor-pointer whitespace-nowrap shrink-0" style={{ borderColor: 'var(--border-subtle)' }}>
                       恢复自动
                     </button>
                   ) : (
                     <button
                       onClick={() => patch(index, { agentCwdMode: 'manual', agentCwd: p.detection?.path || p.repoProject })}
-                      className="text-[11px] px-2 h-6 rounded border hover:bg-[var(--bg-hover)] cursor-pointer"
+                      className="text-[11px] px-2 h-6 rounded border hover:bg-[var(--bg-hover)] cursor-pointer whitespace-nowrap shrink-0"
                       style={{ borderColor: 'var(--border-subtle)' }}
                     >
                       手动修改
                     </button>
                   )}
-                  <button onClick={() => detect(index, p.repoProject)} className="flex items-center gap-1 text-[11px] px-2 h-6 rounded border hover:bg-[var(--bg-hover)] cursor-pointer" style={{ borderColor: 'var(--border-subtle)' }}>
-                    <RefreshCw className="w-3 h-3" /> 重新检测
+                  <button onClick={() => detect(index, p.repoProject)} className="flex items-center gap-1 text-[11px] px-2 h-6 rounded border hover:bg-[var(--bg-hover)] cursor-pointer whitespace-nowrap shrink-0" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <RefreshCw className="w-3 h-3 shrink-0" /> 重新检测
                   </button>
                 </div>
               </div>

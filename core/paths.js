@@ -7,6 +7,7 @@
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
+import { resolveClientRoot, probeWindowsClientDirs } from '../scripts/patch-mcp/client-detect.js';
 
 /** 桌面版用户数据根目录。 */
 export function appHome() {
@@ -70,11 +71,16 @@ export function settingCandidates(clientDir) {
 }
 
 /** 探测客户端安装目录（含 resources/app.asar 的那个）。 */
-export function detectClientDir(configured) {
+export function detectClientDir(configured, options = {}) {
   const candidates = configured ? [configured, ...clientCandidates()] : clientCandidates();
   for (const dir of candidates) {
-    if (!dir) continue;
-    if (existsSync(join(dir, 'resources', 'app.asar'))) return { dir, asar: join(dir, 'resources', 'app.asar') };
+    const found = resolveClientRoot(dir);
+    if (found) return { dir: found.dir, asar: found.asar };
+  }
+  const dynamic = probeWindowsClientDirs(options.mcpPort);
+  for (const dir of dynamic) {
+    const found = resolveClientRoot(dir);
+    if (found) return { dir: found.dir, asar: found.asar };
   }
   return null;
 }

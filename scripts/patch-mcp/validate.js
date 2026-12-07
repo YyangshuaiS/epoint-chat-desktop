@@ -8,7 +8,7 @@
  * 3. 抽样文件内容可读、integrity 与实际内容一致；
  * 4. 被 patch 的文件确实包含标记字符串。
  */
-import { openSync, readSync, closeSync, statSync } from 'node:fs';
+import { openSync, readSync, closeSync, statSync } from './raw-fs.js';
 import { createHash } from 'node:crypto';
 
 export function parseHeader(asarPath) {
