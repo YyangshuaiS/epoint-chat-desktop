@@ -67,6 +67,317 @@ async function executeSendMessage(args) {
 export const EXPORT_FUNCTION = `    executeSendMessage,
 `;
 
+// ---------------- OA 消息中心只读工具（方案 A，桌面端不接触 token） ----------------
+
+export const OA_TOOL_DEFINITIONS = `        {
+            name: 'get_oa_message_types',
+            description: '获取 EpointMsg 消息中心的二级分类列表及各分类未读数（只读）。',
+            inputSchema: {
+                type: 'object',
+                properties: {},
+            },
+        },
+        {
+            name: 'get_oa_messages',
+            description: '分页获取 EpointMsg 消息中心的三级消息列表（纯只读，不会标已读）。',
+            inputSchema: {
+                type: 'object',
+                properties: {
+                    typeGuid: { type: 'string', description: '二级分类 rowguid，空字符串表示全部' },
+                    status: { type: 'string', description: 'all / 0(未读) / 1(已读)，默认 all' },
+                    first: { type: 'number', description: '起始偏移，默认 0' },
+                    pageSize: { type: 'number', description: '每页条数，1-50，默认 20' },
+                    keyword: { type: 'string', description: '关键词搜索，可选' },
+                },
+            },
+        },
+        {
+            name: 'open_oa_url',
+            description: '复用客户端已有免登链路在浏览器中打开指定 OA 详情链接（不暴露任何 token）。',
+            inputSchema: {
+                type: 'object',
+                properties: {
+                    url: { type: 'string', description: 'OA 详情页 http/https 链接' },
+                    title: { type: 'string', description: '可选标题' },
+                },
+                required: ['url'],
+            },
+        },
+`;
+
+export const OA_EXECUTE_CASES = `        case 'get_oa_message_types':
+            return executeGetOaMessageTypes(args);
+        case 'get_oa_messages':
+            return executeGetOaMessages(args);
+        case 'open_oa_url':
+            return executeOpenOaUrl(args);
+`;
+
+export const OA_REPLY_CHANNELS = `        'mcp:oa-types-reply',
+        'mcp:oa-messages-reply',
+        'mcp:oa-open-url-reply',
+`;
+
+export const OA_EXECUTE_FUNCTIONS = `/**
+ * 获取 OA 消息中心二级分类与未读数（只读）
+ */
+async function executeGetOaMessageTypes() {
+    return ipcCall('mcp:oa-types', {}, 20000);
+}
+
+/**
+ * 分页获取 OA 消息中心列表（纯只读，不标已读）
+ */
+async function executeGetOaMessages(args) {
+    const { typeGuid = '', status = 'all', first = 0, pageSize = 20, keyword = '' } = args || {};
+    return ipcCall('mcp:oa-messages', {
+        typeGuid: String(typeGuid || ''),
+        status: String(status || 'all'),
+        first: Math.max(0, Number(first) || 0),
+        pageSize: Math.min(Math.max(Number(pageSize) || 20, 1), 50),
+        keyword: String(keyword || ''),
+    }, 30000);
+}
+
+/**
+ * 复用客户端免登链路打开 OA 链接（不向调用方返回任何 token）
+ */
+async function executeOpenOaUrl(args) {
+    const url = String((args && args.url) || '').trim();
+    if (!/^https?:\\/\\//i.test(url)) {
+        throw new Error('url 必须为 http/https 链接');
+    }
+    return ipcCall('mcp:oa-open-url', {
+        url,
+        title: String((args && args.title) || ''),
+    }, 15000);
+}
+
+`;
+
+export const OA_EXPORT_FUNCTIONS = `    executeGetOaMessageTypes,
+    executeGetOaMessages,
+    executeOpenOaUrl,
+`;
+
+export const OA_TASK_CONFIRM_TOOL_DEF = `        {
+            name: 'execute_oa_task_confirm',
+            description: '在客户端隐藏静音窗口中自动完成 OA 任务接收确认（可选设计评分 5 星 + 点击接收确认 + 校验接收成功回执，不暴露任何 token）。',
+            inputSchema: {
+                type: 'object',
+                properties: {
+                    url: { type: 'string', description: '任务详情页 http/https 链接' },
+                    dryRun: { type: 'boolean', description: '是否仅探测不点击，默认 false', default: false },
+                },
+                required: ['url'],
+            },
+        },
+`;
+
+export const OA_TASK_CONFIRM_CASE = `        case 'execute_oa_task_confirm':
+            return executeOaTaskConfirm(args);
+`;
+
+export const OA_TASK_CONFIRM_REPLY = `        'mcp:oa-sso-url-reply',
+`;
+
+export const OA_TASK_CONFIRM_FUNCTION = `/**
+ * 在客户端隐藏静音窗口中自动执行 OA 任务接收确认（v2：等待 SSO 跳转落定 + 同源 iframe 穿透 + 详细异常回传）：
+ * 1. 从渲染进程获取单次免登 URL（仅在主进程内存使用，绝不落日志、绝不返回外部）；
+ * 2. 创建 show:false、静音、禁弹窗的 BrowserWindow 加载任务页；
+ * 3. 等待离开 /rest/common/addCookie 且停止加载 → 在主文档及同源 iframe 中查找 #btnReceive；
+ * 4. 若 #divsjscore 可见则点 5 星(#sjstar span[data-index="4"]) → 点击 #btnReceive → 校验「接收成功」弹窗回执；
+ * 5. 用后立即 destroy() 窗口，防止内存泄漏。
+ */
+async function executeOaTaskConfirm(args) {
+    const url = String((args && args.url) || '').trim();
+    const dryRun = Boolean(args && args.dryRun);
+    if (!/^https?:\\/\\//i.test(url)) {
+        throw new Error('url 必须为 http/https 链接');
+    }
+    const sso = await ipcCall('mcp:oa-sso-url', { url }, 15000);
+    if (sso && sso.error) {
+        return { ok: false, mode: dryRun ? 'dry_run' : 'live', status: 'degraded', reason: '构造免登地址失败：' + sso.error, clicked: [] };
+    }
+    const loadTarget = (sso && sso.ssoUrl) || url;
+    const { BrowserWindow } = require('electron');
+    const win = new BrowserWindow({
+        show: false,
+        width: 1280,
+        height: 800,
+        webPreferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true,
+        },
+    });
+    let watchdog = null;
+    try {
+        win.webContents.setAudioMuted(true);
+        win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const waitSettled = async (maxMs) => {
+            const end = Date.now() + maxMs;
+            while (Date.now() < end && !win.isDestroyed()) {
+                const cur = String(win.webContents.getURL() || '');
+                const loading = win.webContents.isLoading();
+                if (cur && !loading && cur.indexOf('/rest/common/addCookie') === -1) {
+                    await sleep(600);
+                    if (!win.isDestroyed() && !win.webContents.isLoading()) return cur;
+                }
+                await sleep(300);
+            }
+            return win.isDestroyed() ? '' : String(win.webContents.getURL() || '');
+        };
+        const runPromise = (async () => {
+            try {
+                await win.loadURL(loadTarget);
+            } catch (e) {
+                // ERR_ABORTED(-3) 在 SSO 302/JS 重定向时属正常现象
+                if (!e || e.code !== 'ERR_ABORTED') throw e;
+            }
+            await waitSettled(12000);
+            const script = \`(async function(){
+                try {
+                    var isVisible = function(el) {
+                        if (!el) return false;
+                        if (el.classList && el.classList.contains('hidden')) return false;
+                        var view = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+                        var st = view.getComputedStyle ? view.getComputedStyle(el) : el.style;
+                        if (st && (st.display === 'none' || st.visibility === 'hidden')) return false;
+                        return !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+                    };
+                    var collectDocs = function(rootDoc) {
+                        var docs = [rootDoc];
+                        try {
+                            var frames = rootDoc.querySelectorAll('iframe');
+                            for (var i = 0; i < frames.length; i++) {
+                                try {
+                                    var fd = frames[i].contentDocument;
+                                    if (fd) docs = docs.concat(collectDocs(fd));
+                                } catch (e) {}
+                            }
+                        } catch (e) {}
+                        return docs;
+                    };
+                    var findInDocs = function(selector) {
+                        var docs = collectDocs(document);
+                        for (var i = 0; i < docs.length; i++) {
+                            var el = docs[i].querySelector(selector);
+                            if (el) return { el: el, doc: docs[i] };
+                        }
+                        return { el: null, doc: document };
+                    };
+                    var waitDeadline = Date.now() + 10000;
+                    var foundBtn = { el: null, doc: document };
+                    while (Date.now() < waitDeadline) {
+                        foundBtn = findInDocs('#btnReceive');
+                        if (foundBtn.el && isVisible(foundBtn.el)) break;
+                        await new Promise(function(r){ setTimeout(r, 300); });
+                    }
+                    var doc = foundBtn.doc || document;
+                    var btn = foundBtn.el;
+                    var hasConfirmButton = isVisible(btn);
+                    var scoreRow = doc.querySelector('#divsjscore') || findInDocs('#divsjscore').el;
+                    var hasDesignRating = isVisible(scoreRow);
+                    var fifthStar = hasDesignRating ? (doc.querySelector('#sjstar span[data-index="4"]') || findInDocs('#sjstar span[data-index="4"]').el) : null;
+                    var starContainer = hasDesignRating ? (doc.querySelector('#sjstar') || findInDocs('#sjstar').el) : null;
+                    var stars = starContainer ? Array.from(starContainer.querySelectorAll('span[data-index]')) : [];
+                    var filledCount = stars.filter(function(el){ return el.classList && !el.classList.contains('icon-emptystar'); }).length;
+                    var unknownReq = Array.from(doc.querySelectorAll('input[required], textarea[required], select[required], .mini-required input')).some(function(el){
+                        return isVisible(el) && !String(el.value || '').trim();
+                    });
+                    var pageState = {
+                        taskStatus: hasConfirmButton ? '待接收' : '',
+                        hasConfirmButton: hasConfirmButton,
+                        hasDesignRating: hasDesignRating,
+                        currentRating: filledCount,
+                        hasUnknownRequiredFields: unknownReq,
+                        pageTitle: document.title || '',
+                        url: location.href
+                    };
+                    if (!hasConfirmButton) {
+                        return { ok: false, mode: \${dryRun ? "'dry_run'" : "'live'"}, status: 'degraded', reason: '页面加载后未检测到可见的「接收确认」按钮(#btnReceive)，当前标题：' + (document.title || '无'), pageState: pageState, clicked: [] };
+                    }
+                    if (unknownReq) {
+                        return { ok: false, mode: \${dryRun ? "'dry_run'" : "'live'"}, status: 'degraded', reason: '页面存在未填写的必填字段，已中止并降级为人工处理', pageState: pageState, clicked: [] };
+                    }
+                    if (\${dryRun ? 'true' : 'false'}) {
+                        var stepText = hasDesignRating ? '检测到「设计评分」→ 将点 5 星 → 点击「接收确认」' : '无「设计评分」→ 将直接点击「接收确认」';
+                        return { ok: true, mode: 'dry_run', status: 'dry_run_matched', reason: 'dry-run 实页探测：' + stepText, pageState: pageState, clicked: [] };
+                    }
+                    var clicked = [];
+                    if (hasDesignRating && fifthStar && filledCount < 5) {
+                        fifthStar.click();
+                        clicked.push('#sjstar span[data-index="4"]');
+                        await new Promise(function(r){ setTimeout(r, 350); });
+                    }
+                    btn.click();
+                    clicked.push('#btnReceive');
+                    var dl = Date.now() + 6000;
+                    var dialogText = '';
+                    var confirmed = false;
+                    while (Date.now() < dl) {
+                        var allDocs = collectDocs(document);
+                        var texts = [];
+                        for (var d = 0; d < allDocs.length; d++) {
+                            var dialogs = Array.from(allDocs[d].querySelectorAll('.mini-messagebox, .mini-window')).filter(isVisible);
+                            for (var j = 0; j < dialogs.length; j++) {
+                                texts.push(String(dialogs[j].innerText || dialogs[j].textContent || '').trim());
+                            }
+                        }
+                        dialogText = texts.join(' ').trim();
+                        if (dialogText.indexOf('接收成功') !== -1) {
+                            confirmed = true;
+                            break;
+                        }
+                        await new Promise(function(r){ setTimeout(r, 250); });
+                    }
+                    if (!confirmed) {
+                        return {
+                            ok: false,
+                            mode: 'live',
+                            status: 'degraded',
+                            reason: dialogText ? ('点击接收确认后未见「接收成功」，页面提示：' + dialogText.slice(0, 100)) : '点击接收确认后 6 秒内未收到「接收成功」弹窗回执',
+                            pageState: pageState,
+                            clicked: clicked
+                        };
+                    }
+                    var summary = clicked.length > 1 ? '已自动给设计评分点 5 星并点击「接收确认」，收到「接收成功」回执' : '无设计评分，已自动点击「接收确认」，收到「接收成功」回执';
+                    return { ok: true, mode: 'live', status: 'live_success', receipt: '接收成功', reason: summary, pageState: pageState, clicked: clicked };
+                } catch (err) {
+                    return { ok: false, mode: \${dryRun ? "'dry_run'" : "'live'"}, status: 'degraded', reason: '页面脚本执行异常：' + String((err && err.message) || err), clicked: [] };
+                }
+            })()\`;
+            let lastErr = null;
+            for (let attempt = 0; attempt < 3; attempt += 1) {
+                try {
+                    return await win.webContents.executeJavaScript(script, true);
+                } catch (err) {
+                    lastErr = err;
+                    await sleep(1000);
+                    await waitSettled(5000);
+                }
+            }
+            return { ok: false, mode: dryRun ? 'dry_run' : 'live', status: 'degraded', reason: '页面脚本执行失败：' + String((lastErr && lastErr.message) || lastErr), clicked: [] };
+        })();
+        const timeoutPromise = new Promise((_, reject) => {
+            watchdog = setTimeout(() => reject(new Error('隐藏窗口执行任务接收确认超时（28秒）')), 28000);
+        });
+        return await Promise.race([runPromise, timeoutPromise]);
+    } finally {
+        if (watchdog) clearTimeout(watchdog);
+        try {
+            if (!win.isDestroyed()) win.destroy();
+        } catch (e) {}
+    }
+}
+
+`;
+
+export const OA_TASK_CONFIRM_EXPORT = `    executeOaTaskConfirm,
+`;
+
 // ---------------- render 侧 ----------------
 
 export const RENDER_HANDLER = `    // 监听发送消息请求
@@ -198,6 +509,196 @@ function sendMessageFromSDK(params) {
 export const RENDER_EXPORT = `    sendMessageFromSDK,
 `;
 
+export const OA_RENDER_HANDLERS = `    ipcRenderer.on('mcp:oa-types', (event, params) => {
+        getOaMessageTypesFromSDK(params)
+            .then((data) => reply('mcp:oa-types', data, params))
+            .catch((err) => replyError('mcp:oa-types', err, params));
+    });
+    ipcRenderer.on('mcp:oa-messages', (event, params) => {
+        getOaMessagesFromSDK(params)
+            .then((data) => reply('mcp:oa-messages', data, params))
+            .catch((err) => replyError('mcp:oa-messages', err, params));
+    });
+    ipcRenderer.on('mcp:oa-open-url', (event, params) => {
+        openOaUrlFromSDK(params)
+            .then((data) => reply('mcp:oa-open-url', data, params))
+            .catch((err) => replyError('mcp:oa-open-url', err, params));
+    });
+`;
+
+export const OA_RENDER_FUNCTIONS = `/**
+ * 通过页面上下文的 window.RongIM.dataModel._Http.epointRequest 只读调用 /rest/soamessage/*。
+ * 全程在客户端页面上下文完成，不向外部暴露任何 access_token / aes_token。
+ */
+function runInPageContext(code) {
+    const electron = require('electron');
+    const frame = electron && electron.webFrame;
+    if (!frame || typeof frame.executeJavaScript !== 'function') {
+        return Promise.reject(new Error('OA_MCP_UNAVAILABLE: webFrame.executeJavaScript 不可用'));
+    }
+    return frame.executeJavaScript(code, true);
+}
+
+function getOaMessageTypesFromSDK() {
+    const code = \`(async function(){
+        var R = window.RongIM;
+        var inst = R && R.instance;
+        var http = R && R.dataModel && R.dataModel._Http;
+        if (!inst || !http || typeof http.epointRequest !== 'function') {
+            throw new Error('NOT_LOGGED_IN: 客户端未就绪');
+        }
+        var cfg = inst.epoint_config || {};
+        var uid = (inst.auth && inst.auth.id) || '';
+        if (!cfg.resturl || !uid) throw new Error('OA_CONFIG_MISSING: 缺少 resturl 或用户 ID');
+        var [tRes, cRes] = await Promise.all([
+            http.epointRequest({ method: 'post', url: cfg.resturl + '/rest/soamessage/listMessagesTypesUsed', params: { targetUserId: uid } }),
+            http.epointRequest({ method: 'post', url: cfg.resturl + '/rest/soamessage/countMessageEachTypeFromDB', params: { targetUserId: uid } })
+        ]);
+        var list = JSON.parse((tRes && tRes.result) || '[]');
+        var counts = JSON.parse((cRes && cRes.result) || '{}');
+        var types = (Array.isArray(list) ? list : []).map(function(item){
+            var id = String(item.rowguid || '');
+            return {
+                id: id,
+                name: String(item.typename || ''),
+                unread: parseInt(counts[id] || item.num || 0, 10) || 0,
+                icon: String(item.smallicon || ''),
+                iconbg: String(item.iconbgcolor || '#3391e5')
+            };
+        });
+        return { types: types };
+    })()\`;
+    return runInPageContext(code);
+}
+
+function getOaMessagesFromSDK(params) {
+    const p = JSON.stringify({
+        typeGuid: String((params && params.typeGuid) || ''),
+        status: String((params && params.status) || 'all'),
+        first: Math.max(0, Number(params && params.first) || 0),
+        pageSize: Math.min(Math.max(Number(params && params.pageSize) || 20, 1), 50),
+        keyword: String((params && params.keyword) || '')
+    });
+    const code = \`(async function(){
+        var P = \${p};
+        var R = window.RongIM;
+        var inst = R && R.instance;
+        var http = R && R.dataModel && R.dataModel._Http;
+        if (!inst || !http || typeof http.epointRequest !== 'function') {
+            throw new Error('NOT_LOGGED_IN: 客户端未就绪');
+        }
+        var cfg = inst.epoint_config || {};
+        var uid = (inst.auth && inst.auth.id) || '';
+        if (!cfg.resturl || !uid) throw new Error('OA_CONFIG_MISSING: 缺少 resturl 或用户 ID');
+        var st = P.status === 'unread' || P.status === '0' ? '0' : (P.status === 'read' || P.status === '1' ? '1' : '');
+        var reqParams = {
+            typeGuid: P.typeGuid,
+            targetUserId: uid,
+            keyWord: P.keyword,
+            scope: '0',
+            status: st,
+            first: P.first,
+            pageSize: P.pageSize,
+            sortKey: 'sendtime',
+            sortBy: 'desc',
+            requestRootUrl: cfg.oaurl || ''
+        };
+        var [listRes, countRes] = await Promise.all([
+            http.epointRequest({ method: 'post', url: cfg.resturl + '/rest/soamessage/paginatorMessage', params: reqParams, data: {} }),
+            http.epointRequest({ method: 'post', url: cfg.resturl + '/rest/soamessage/countMessage', params: reqParams, data: {} }).catch(function(){ return null; })
+        ]);
+        var list = JSON.parse((listRes && listRes.result) || '[]');
+        var total = countRes && countRes.result != null ? (parseInt(countRes.result, 10) || list.length) : list.length;
+        return { list: Array.isArray(list) ? list : [], total: total };
+    })()\`;
+    return runInPageContext(code);
+}
+
+function openOaUrlFromSDK(params) {
+    const p = JSON.stringify({ url: String((params && params.url) || '') });
+    const code = \`(async function(){
+        var P = \${p};
+        var R = window.RongIM;
+        var inst = R && R.instance;
+        if (!inst || typeof inst.openOAPage !== 'function') {
+            throw new Error('NOT_LOGGED_IN: 客户端未就绪或不支持 openOAPage');
+        }
+        inst.openOAPage(P.url);
+        return { ok: true };
+    })()\`;
+    return runInPageContext(code);
+}
+
+`;
+
+export const OA_RENDER_EXPORTS = `    getOaMessageTypesFromSDK,
+    getOaMessagesFromSDK,
+    openOaUrlFromSDK,
+`;
+
+export const OA_SSO_RENDER_HANDLER = `    ipcRenderer.on('mcp:oa-sso-url', (event, params) => {
+        buildOaSsoUrlFromSDK(params)
+            .then((data) => reply('mcp:oa-sso-url', data, params))
+            .catch((err) => replyError('mcp:oa-sso-url', err, params));
+    });
+`;
+
+export const OA_SSO_RENDER_FUNCTION = `/**
+ * 在页面上下文复用 inst.openOAPage(url) 构造单次免登 URL（临时拦截 RongDesktop.safetyOpen/open 接住 URL 不弹浏览器，
+ * 仅返回给客户端自身主进程用于隐藏窗口加载，绝不返回外部）。
+ */
+function buildOaSsoUrlFromSDK(params) {
+    const p = JSON.stringify({ url: String((params && params.url) || '') });
+    const code = \`(async function(){
+        try {
+            var P = \${p};
+            var R = window.RongIM;
+            var inst = R && R.instance;
+            var RD = window.RongDesktop;
+            if (!inst || typeof inst.openOAPage !== 'function' || !RD) {
+                return { hasSso: false, ssoUrl: P.url, error: 'NOT_LOGGED_IN: 客户端未就绪' };
+            }
+            var captured = await new Promise(function(resolve) {
+                var done = false;
+                var origSafety = RD.safetyOpen;
+                var origOpen = RD.open;
+                var finish = function(val) {
+                    if (done) return;
+                    done = true;
+                    try { RD.safetyOpen = origSafety; } catch (e) {}
+                    try { RD.open = origOpen; } catch (e) {}
+                    resolve(val || '');
+                };
+                var timer = setTimeout(function() { finish(''); }, 8000);
+                var intercept = function(u) {
+                    clearTimeout(timer);
+                    finish(String(u || ''));
+                };
+                try {
+                    RD.safetyOpen = intercept;
+                    RD.open = intercept;
+                    inst.openOAPage(P.url);
+                } catch (e) {
+                    clearTimeout(timer);
+                    finish('');
+                }
+            });
+            if (captured) {
+                return { hasSso: true, ssoUrl: captured };
+            }
+            return { hasSso: false, ssoUrl: P.url, error: 'openOAPage 未返回免登链接' };
+        } catch (err) {
+            return { hasSso: false, ssoUrl: '', error: String((err && err.message) || err) };
+        }
+    })()\`;
+    return runInPageContext(code);
+}
+
+`;
+
+export const OA_SSO_RENDER_EXPORT = `    buildOaSsoUrlFromSDK,
+`;
+
 // ---------------- allowlist 侧 ----------------
 
 export const ALLOWLIST_FUNCTION = `
@@ -232,41 +733,71 @@ export const PATCHES = [
   {
     file: '/src/modules/mcp/mcp-tools.js',
     applied: (text) => text.includes("name: 'send_message'") && text.includes('mcp:send-message'),
-    upgraded: (text) => text.includes('isSendAllowed(conversationType, targetId)'),
+    upgraded: (text) =>
+      text.includes('isSendAllowed(conversationType, targetId)') &&
+      text.includes("name: 'get_oa_message_types'") &&
+      text.includes("name: 'get_oa_messages'") &&
+      text.includes("name: 'open_oa_url'") &&
+      text.includes("name: 'execute_oa_task_confirm'"),
     edits: [
-      { name: '工具定义', find: '    ];\n}\n\n/**\n * 执行 MCP 工具', before: TOOL_DEFINITION },
-      { name: '执行分支', find: "        case 'search_contacts':\n            return executeSearchContacts(args);\n", after: EXECUTE_CASE },
-      { name: 'IPC 回复通道', find: "        'mcp:search-contacts-reply',\n", after: REPLY_CHANNEL },
-      { name: '发送函数', find: '/**\n * 执行搜索联系人/群组\n */', before: EXECUTE_FUNCTION },
-      { name: '导出', find: '    initIpcReplyListener,\n', after: EXPORT_FUNCTION }
+      { name: '工具定义', find: '    ];\n}\n\n/**\n * 执行 MCP 工具', before: TOOL_DEFINITION, skipIf: "name: 'send_message'" },
+      { name: 'OA 工具定义', find: '    ];\n}\n\n/**\n * 执行 MCP 工具', before: OA_TOOL_DEFINITIONS, skipIf: "name: 'get_oa_message_types'" },
+      { name: 'OA 自动接收工具定义', find: '    ];\n}\n\n/**\n * 执行 MCP 工具', before: OA_TASK_CONFIRM_TOOL_DEF, skipIf: "name: 'execute_oa_task_confirm'" },
+      { name: '执行分支', find: "        case 'search_contacts':\n            return executeSearchContacts(args);\n", after: EXECUTE_CASE, skipIf: "case 'send_message':" },
+      { name: 'OA 执行分支', find: "        case 'search_contacts':\n            return executeSearchContacts(args);\n", after: OA_EXECUTE_CASES, skipIf: "case 'get_oa_message_types':" },
+      { name: 'OA 自动接收执行分支', find: "        case 'search_contacts':\n            return executeSearchContacts(args);\n", after: OA_TASK_CONFIRM_CASE, skipIf: "case 'execute_oa_task_confirm':" },
+      { name: 'IPC 回复通道', find: "        'mcp:search-contacts-reply',\n", after: REPLY_CHANNEL, skipIf: "'mcp:send-message-reply'" },
+      { name: 'OA IPC 回复通道', find: "        'mcp:search-contacts-reply',\n", after: OA_REPLY_CHANNELS, skipIf: "'mcp:oa-types-reply'" },
+      { name: 'OA 自动接收回复通道', find: "        'mcp:search-contacts-reply',\n", after: OA_TASK_CONFIRM_REPLY, skipIf: "'mcp:oa-sso-url-reply'" },
+      { name: '发送函数', find: '/**\n * 执行搜索联系人/群组\n */', before: EXECUTE_FUNCTION, skipIf: 'async function executeSendMessage(' },
+      { name: 'OA 工具函数', find: '/**\n * 执行搜索联系人/群组\n */', before: OA_EXECUTE_FUNCTIONS, skipIf: 'async function executeGetOaMessageTypes(' },
+      { name: 'OA 自动接收函数', find: '/**\n * 执行搜索联系人/群组\n */', before: OA_TASK_CONFIRM_FUNCTION, skipIf: 'async function executeOaTaskConfirm(' },
+      { name: '导出', find: '    initIpcReplyListener,\n', after: EXPORT_FUNCTION, skipIf: '    executeSendMessage,' },
+      { name: 'OA 导出', find: '    initIpcReplyListener,\n', after: OA_EXPORT_FUNCTIONS, skipIf: '    executeGetOaMessageTypes,' },
+      { name: 'OA 自动接收导出', find: '    initIpcReplyListener,\n', after: OA_TASK_CONFIRM_EXPORT, skipIf: '    executeOaTaskConfirm,' }
     ]
   },
   {
     file: '/src/modules/mcp/mcp.render.js',
     applied: (text) => text.includes('mcp:send-message') && text.includes('sendMessageFromSDK'),
-    upgraded: (text) => text.includes('pushLocalEcho'),
+    upgraded: (text) =>
+      text.includes('pushLocalEcho') &&
+      text.includes('getOaMessageTypesFromSDK') &&
+      text.includes('getOaMessagesFromSDK') &&
+      text.includes('openOaUrlFromSDK') &&
+      text.includes('buildOaSsoUrlFromSDK'),
     edits: [
-      { name: 'IPC 监听', find: CONTACT_REPLY_BLOCK, after: `\n${RENDER_HANDLER}` },
-      { name: '发送实现', find: 'function getProfileFromSDK(params) {', before: RENDER_FUNCTION },
-      { name: '导出', find: '    getHistoryMessagesFromSDK,\n', after: RENDER_EXPORT }
+      { name: 'IPC 监听', find: CONTACT_REPLY_BLOCK, after: `\n${RENDER_HANDLER}`, skipIf: "ipcRenderer.on('mcp:send-message'" },
+      { name: 'OA IPC 监听', find: CONTACT_REPLY_BLOCK, after: `\n${OA_RENDER_HANDLERS}`, skipIf: "ipcRenderer.on('mcp:oa-types'" },
+      { name: 'OA SSO IPC 监听', find: CONTACT_REPLY_BLOCK, after: `\n${OA_SSO_RENDER_HANDLER}`, skipIf: "ipcRenderer.on('mcp:oa-sso-url'" },
+      { name: '发送实现', find: 'function getProfileFromSDK(params) {', before: RENDER_FUNCTION, skipIf: 'function sendMessageFromSDK(' },
+      { name: 'OA 实现', find: 'function getProfileFromSDK(params) {', before: OA_RENDER_FUNCTIONS, skipIf: 'function getOaMessageTypesFromSDK(' },
+      { name: 'OA SSO 实现', find: 'function getProfileFromSDK(params) {', before: OA_SSO_RENDER_FUNCTION, skipIf: 'function buildOaSsoUrlFromSDK(' },
+      { name: '导出', find: '    getHistoryMessagesFromSDK,\n', after: RENDER_EXPORT, skipIf: '    sendMessageFromSDK,' },
+      { name: 'OA 导出', find: '    getHistoryMessagesFromSDK,\n', after: OA_RENDER_EXPORTS, skipIf: '    getOaMessageTypesFromSDK,' },
+      { name: 'OA SSO 导出', find: '    getHistoryMessagesFromSDK,\n', after: OA_SSO_RENDER_EXPORT, skipIf: '    buildOaSsoUrlFromSDK,' }
     ]
   },
   {
     file: '/src/modules/mcp/mcp-allowlist.js',
     applied: (text) => text.includes('isSendAllowed'),
     edits: [
-      { name: '发送白名单', find: 'module.exports = {', before: ALLOWLIST_FUNCTION },
-      { name: '导出', find: '    isOriginAllowed,\n', after: ALLOWLIST_EXPORT }
+      { name: '发送白名单', find: 'module.exports = {', before: ALLOWLIST_FUNCTION, skipIf: 'function isSendAllowed(' },
+      { name: '导出', find: '    isOriginAllowed,\n', after: ALLOWLIST_EXPORT, skipIf: '    isSendAllowed,' }
     ]
   }
 ];
 
-/** 在文本上应用一条改动。 */
+/** 在文本上应用一条改动（支持 skipIf 幂等跳过，避免二次升级重复注入）。 */
 export function applyEdit(text, edit) {
+  if (edit.skipIf) {
+    const already = typeof edit.skipIf === 'function' ? edit.skipIf(text) : text.includes(edit.skipIf);
+    if (already) return { ok: true, text, skipped: true };
+  }
   const index = text.indexOf(edit.find);
   if (index === -1) return { ok: false };
   const head = text.slice(0, index);
   const tail = text.slice(index + edit.find.length);
   const next = `${head}${edit.before || ''}${edit.find}${edit.after || ''}${tail}`;
-  return { ok: true, text: next };
+  return { ok: true, text: next, skipped: false };
 }

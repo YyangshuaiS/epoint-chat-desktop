@@ -192,6 +192,10 @@ const MIGRATIONS = [
   {
     version: 6,
     apply: migrateV6
+  },
+  {
+    version: 7,
+    apply: migrateV7
   }
 ];
 
@@ -551,6 +555,97 @@ function migrateV6(store) {
   if (!columns.has('pinned_project_id')) {
     store.exec("ALTER TABLE conversations ADD COLUMN pinned_project_id TEXT DEFAULT ''");
   }
+}
+
+/**
+ * v7 —— OA 消息中心智能归纳与桌面待办小工具。
+ *
+ * - oa_messages：标准化后的 OA 消息中心条目（含内容哈希与模板指纹，支撑幂等去重与同源折叠）
+ * - oa_verdicts：L1 规则 / L2 AI 研判结果、置信度、DDL 与跟进状态机
+ * - oa_rules：本地用户规则（捞回/忽略/发件人白黑名单/模板折叠规则）
+ * - oa_schedules：持久化提醒调度表（P0 临期 1h 二次提醒、日程项，重启重建）
+ * - oa_auto_logs：自动办理审计日志（dry-run 与真实执行全程留痕）
+ */
+function migrateV7(store) {
+  store.transaction(() => {
+    store.exec(`
+      CREATE TABLE IF NOT EXISTS oa_messages (
+        message_guid TEXT PRIMARY KEY,
+        type_guid TEXT DEFAULT '',
+        type_name TEXT DEFAULT '',
+        title TEXT DEFAULT '',
+        content_html TEXT DEFAULT '',
+        content_text TEXT DEFAULT '',
+        from_user TEXT DEFAULT '',
+        send_time INTEGER DEFAULT 0,
+        send_time_raw TEXT DEFAULT '',
+        is_read INTEGER DEFAULT 0,
+        link_url TEXT DEFAULT '',
+        content_hash TEXT DEFAULT '',
+        template_key TEXT DEFAULT '',
+        raw_json TEXT DEFAULT '',
+        synced_at INTEGER DEFAULT 0,
+        updated_at INTEGER DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_oa_msg_type_time ON oa_messages(type_guid, send_time DESC);
+      CREATE INDEX IF NOT EXISTS idx_oa_msg_template ON oa_messages(template_key, send_time DESC);
+      CREATE INDEX IF NOT EXISTS idx_oa_msg_read ON oa_messages(is_read, send_time DESC);
+
+      CREATE TABLE IF NOT EXISTS oa_verdicts (
+        message_guid TEXT PRIMARY KEY,
+        priority TEXT NOT NULL DEFAULT 'P2',
+        category TEXT DEFAULT '',
+        reason TEXT DEFAULT '',
+        ddl_at INTEGER DEFAULT 0,
+        action_summary TEXT DEFAULT '',
+        confidence REAL DEFAULT 0,
+        source TEXT DEFAULT 'rule',
+        followup_status TEXT DEFAULT 'new',
+        merged_key TEXT DEFAULT '',
+        analyzed_at INTEGER DEFAULT 0,
+        updated_at INTEGER DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_oa_verdict_priority ON oa_verdicts(priority, followup_status);
+      CREATE INDEX IF NOT EXISTS idx_oa_verdict_ddl ON oa_verdicts(ddl_at);
+
+      CREATE TABLE IF NOT EXISTS oa_rules (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        pattern TEXT NOT NULL,
+        target_priority TEXT DEFAULT '',
+        enabled INTEGER DEFAULT 1,
+        note TEXT DEFAULT '',
+        created_at INTEGER DEFAULT 0,
+        updated_at INTEGER DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_oa_rules_kind ON oa_rules(kind, enabled);
+
+      CREATE TABLE IF NOT EXISTS oa_schedules (
+        id TEXT PRIMARY KEY,
+        message_guid TEXT NOT NULL,
+        trigger_at INTEGER NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'ddl_1h',
+        status TEXT NOT NULL DEFAULT 'pending',
+        fired_at INTEGER DEFAULT 0,
+        created_at INTEGER DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_oa_sched_due ON oa_schedules(status, trigger_at);
+
+      CREATE TABLE IF NOT EXISTS oa_auto_logs (
+        id TEXT PRIMARY KEY,
+        message_guid TEXT NOT NULL,
+        plugin_id TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'dry_run',
+        status TEXT NOT NULL,
+        reason TEXT DEFAULT '',
+        link_url TEXT DEFAULT '',
+        page_fingerprint TEXT DEFAULT '',
+        created_at INTEGER DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_oa_auto_time ON oa_auto_logs(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_oa_auto_msg ON oa_auto_logs(message_guid);
+    `);
+  });
 }
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

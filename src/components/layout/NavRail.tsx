@@ -5,13 +5,15 @@ import {
   ShieldCheck,
   Settings,
   PanelLeftClose,
-  PanelLeftOpen
+  PanelLeftOpen,
+  Inbox
 } from 'lucide-react';
 import { useAppStore, type NavTab } from '../../stores/appStore';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof CheckSquare }> = [
   { id: 'workbench', label: '排查工作台', icon: CheckSquare },
   { id: 'messages', label: '消息整理', icon: MessageSquare },
+  { id: 'oa', label: 'OA 归纳', icon: Inbox },
   { id: 'reports', label: '任务清单', icon: FileSpreadsheet },
   { id: 'audit', label: '操作审计', icon: ShieldCheck }
 ];

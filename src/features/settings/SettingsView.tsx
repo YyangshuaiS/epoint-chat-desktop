@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { KeyRound, FolderOpen, CheckCircle2, Trash2, Plus, Save, Play, RefreshCw, Wrench, RotateCcw } from 'lucide-react';
+import { KeyRound, FolderOpen, CheckCircle2, Trash2, Plus, Save, Play, RefreshCw, Wrench, RotateCcw, Bell, AlertTriangle, Monitor } from 'lucide-react';
 import { invoke } from '../../lib/ipc';
 import { useAppStore } from '../../stores/appStore';
 import { ProjectsSection } from './ProjectsSection';
@@ -42,6 +42,16 @@ export function SettingsView() {
   const [sensitiveText, setSensitiveText] = useState('');
   const [saving, setSaving] = useState(false);
   const [projectsRefreshKey, setProjectsRefreshKey] = useState(0);
+  const [oaWidgetState, setOaWidgetState] = useState<any>(null);
+
+  const loadOaWidgetState = async () => {
+    try {
+      const state = await invoke<any>('oaWidget.getState');
+      setOaWidgetState(state);
+    } catch {
+      setOaWidgetState(null);
+    }
+  };
 
   const loadAll = async () => {
     try {
@@ -75,6 +85,7 @@ export function SettingsView() {
   useEffect(() => {
     loadAll();
     loadPatch();
+    loadOaWidgetState();
   }, []);
 
   const syncModelConfig = async () => {
@@ -172,11 +183,46 @@ export function SettingsView() {
         notify('success', res?.restart?.length ? `已保存（${res.restart.join('、')} 需重启应用生效）` : '运行配置已热生效');
         await refreshStatus();
         await loadPatch(scalarValues.clientDir || '');
+        await loadOaWidgetState();
       }
     } catch (e) {
       notify('error', e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
+    }
+  };
+
+  /** 立即打开/隐藏 OA 桌面待办小工具浮窗（按总开关状态联动）。 */
+  const handleToggleOaWidget = async () => {
+    try {
+      if (values.oaWidgetEnabled !== true) {
+        await invoke<any>('oaWidget.hide');
+        await loadOaWidgetState();
+        notify('info', '当前总开关未启用；开启并保存后即可打开浮窗');
+        return;
+      }
+      const current = oaWidgetState || (await invoke<any>('oaWidget.getState'));
+      if (current?.visible) {
+        const state = await invoke<any>('oaWidget.hide');
+        setOaWidgetState(state);
+        notify('success', 'OA 桌面待办小工具已隐藏');
+      } else {
+        // 先保存总开关，确保主进程允许拉起浮窗
+        const res = await invoke<any>('updateConfig', { values: { oaWidgetEnabled: true } });
+        if (res?.ok === false) {
+          notify('error', res.error || '保存 OA 小工具总开关失败');
+          return;
+        }
+        const state = await invoke<any>('oaWidget.show');
+        setOaWidgetState(state);
+        if (state?.ok === false) {
+          notify('warning', state.error || '浮窗打开失败');
+        } else {
+          notify('success', 'OA 桌面待办小工具已打开');
+        }
+      }
+    } catch (e) {
+      notify('error', e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -377,6 +423,203 @@ export function SettingsView() {
               style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
             />
           </div>
+        </div>
+      </section>
+
+      {/* OA 消息归纳与桌面待办小工具 */}
+      <section className="p-4 rounded-xl border space-y-4" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2 font-semibold text-[14px]">
+            <Bell className="w-4 h-4" style={{ color: 'var(--brand)' }} />
+            <span>OA 消息归纳与桌面待办小工具</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <span
+              className="text-[11px] px-2 py-0.5 rounded-full"
+              style={{
+                backgroundColor: values.oaWidgetEnabled ? 'var(--success-soft)' : 'var(--bg-elevated)',
+                color: values.oaWidgetEnabled ? 'var(--success)' : 'var(--text-muted)'
+              }}
+            >
+              {values.oaWidgetEnabled ? '总开关已启用' : '总开关已关闭'}
+            </span>
+            <button
+              onClick={handleToggleOaWidget}
+              className="flex items-center gap-1.5 px-3 h-8 rounded-md text-[12px] border hover:bg-[var(--bg-hover)] cursor-pointer whitespace-nowrap"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+            >
+              <Monitor className="w-3.5 h-3.5" />
+              {oaWidgetState?.visible ? '隐藏浮窗' : '立即打开浮窗'}
+            </button>
+          </div>
+        </div>
+
+        <label
+          className="flex items-center justify-between gap-4 p-3 rounded-lg border cursor-pointer"
+          style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="min-w-0">
+            <div className="text-[12.5px] font-medium">启用桌面待办小工具（oaWidgetEnabled）</div>
+            <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+              开启后按轮询间隔通过本机 EpointMsg MCP 只读拉取消息中心并归纳待办；关闭时立即隐藏浮窗且后台不发起任何轮询请求
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={values.oaWidgetEnabled === true}
+            onChange={(e) => setValues((v) => ({ ...v, oaWidgetEnabled: e.target.checked }))}
+            className="w-4 h-4 accent-[var(--brand)] cursor-pointer shrink-0"
+          />
+        </label>
+
+        <div className="grid grid-cols-3 gap-3">
+          <div>
+            <label className="block text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>轮询间隔（秒）</label>
+            <input
+              type="number"
+              min={30}
+              max={3600}
+              value={values.oaPollIntervalSec ?? 120}
+              onChange={(e) => setValues((v) => ({ ...v, oaPollIntervalSec: Number(e.target.value) }))}
+              className="w-full h-8 px-2.5 rounded-md border text-[12px]"
+              style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+            />
+          </div>
+          <label
+            className="flex items-center justify-between gap-2 px-2.5 rounded-md border cursor-pointer"
+            style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+          >
+            <div>
+              <div className="text-[12px] font-medium">基础脱敏</div>
+              <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>AI 研判前脱敏（oaMaskSensitive）</div>
+            </div>
+            <input
+              type="checkbox"
+              checked={values.oaMaskSensitive !== false}
+              onChange={(e) => setValues((v) => ({ ...v, oaMaskSensitive: e.target.checked }))}
+              className="w-4 h-4 accent-[var(--brand)] cursor-pointer shrink-0"
+            />
+          </label>
+          <label
+            className="flex items-center justify-between gap-2 px-2.5 rounded-md border cursor-pointer"
+            style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+          >
+            <div>
+              <div className="text-[12px] font-medium">离线模拟回放</div>
+              <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>测试用样本回放（oaUseMock）</div>
+            </div>
+            <input
+              type="checkbox"
+              checked={values.oaUseMock === true}
+              onChange={(e) => setValues((v) => ({ ...v, oaUseMock: e.target.checked }))}
+              className="w-4 h-4 accent-[var(--brand)] cursor-pointer shrink-0"
+            />
+          </label>
+        </div>
+
+        <div className="p-3 rounded-lg border space-y-2.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-[12.5px] font-medium">勿扰时段（oaDndEnabled / oaDndStart / oaDndEnd）</div>
+            <label className="flex items-center gap-1.5 text-[11.5px] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={values.oaDndEnabled === true}
+                onChange={(e) => setValues((v) => ({ ...v, oaDndEnabled: e.target.checked }))}
+                className="w-4 h-4 accent-[var(--brand)] cursor-pointer"
+              />
+              启用勿扰
+            </label>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>开始时间（HH:MM）</label>
+              <input
+                value={values.oaDndStart ?? '22:00'}
+                onChange={(e) => setValues((v) => ({ ...v, oaDndStart: e.target.value }))}
+                placeholder="22:00"
+                className="w-full h-8 px-2.5 rounded-md border text-[12px]"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>结束时间（HH:MM）</label>
+              <input
+                value={values.oaDndEnd ?? '08:00'}
+                onChange={(e) => setValues((v) => ({ ...v, oaDndEnd: e.target.value }))}
+                placeholder="08:00"
+                className="w-full h-8 px-2.5 rounded-md border text-[12px]"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              />
+            </div>
+          </div>
+          <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            勿扰时段内暂缓 P0 弹窗与日程提醒，离开勿扰时段后补发一次；支持跨午夜（如 22:00 至次日 08:00）。
+          </div>
+        </div>
+
+        <div
+          className="p-3 rounded-lg border space-y-3"
+          style={{ backgroundColor: 'var(--danger-soft)', borderColor: 'var(--danger)' }}
+        >
+          <div className="flex items-start gap-2 text-[12px]" style={{ color: 'var(--danger)' }}>
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-semibold">自动办理：任务接收确认</div>
+              <div className="text-[11px] mt-0.5">
+                开启「启用自动办理」并取消勾选「仅演练（Dry-Run）」后，系统将在后台自动对「任务接收确认」执行：有设计评分则点 5 星 → 点击接收确认 → 校验「接收成功」回执。
+              </div>
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <label
+              className="flex items-center justify-between gap-2 p-2.5 rounded-md border cursor-pointer"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            >
+              <div>
+                <div className="text-[12px] font-medium">启用自动办理</div>
+                <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>oaAutoHandleEnabled（默认关）</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={values.oaAutoHandleEnabled === true}
+                onChange={(e) => setValues((v) => ({ ...v, oaAutoHandleEnabled: e.target.checked }))}
+                className="w-4 h-4 accent-[var(--danger)] cursor-pointer shrink-0"
+              />
+            </label>
+            <label
+              className="flex items-center justify-between gap-2 p-2.5 rounded-md border cursor-pointer"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            >
+              <div>
+                <div className="text-[12px] font-medium">仅演练（Dry-Run）</div>
+                <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>oaAutoHandleDryRun（默认开）</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={values.oaAutoHandleDryRun !== false}
+                onChange={(e) => setValues((v) => ({ ...v, oaAutoHandleDryRun: e.target.checked }))}
+                className="w-4 h-4 accent-[var(--brand)] cursor-pointer shrink-0"
+              />
+            </label>
+            <div>
+              <label className="block text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>
+                每日上限（oaAutoHandleDailyLimit）
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={200}
+                value={values.oaAutoHandleDailyLimit ?? 20}
+                onChange={(e) => setValues((v) => ({ ...v, oaAutoHandleDailyLimit: Number(e.target.value) }))}
+                className="w-full h-8 px-2.5 rounded-md border text-[12px]"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+          OA 模块的 AI 研判直接复用上方「DeepSeek 官方 API 配置」，无需单独配置模型；渲染进程不接触任何 OA 令牌或 Cookie。
         </div>
       </section>
 

@@ -133,7 +133,31 @@ export const DEFAULT_CONFIG = {
   investClaudeDailyLimit: 30,
   investClaudeConcurrency: 1,
   /** 用户手动添加的 Agent（自动检测之外）：[{ id, name, dir, files: [] }]。 */
-  customAgents: []
+  customAgents: [],
+
+  // ---- OA 消息中心归纳与桌面待办小工具（默认关闭） ----
+  /** 总开关：是否启用 OA 消息中心智能归纳与桌面待办小工具（默认关）。 */
+  oaWidgetEnabled: false,
+  /** 离线模拟模式：使用内置脱敏样本回放（开发/测试用，默认关）。 */
+  oaUseMock: false,
+  /** OA 消息中心轮询间隔（秒，默认 120 秒）。 */
+  oaPollIntervalSec: 120,
+  /** 送交 AI 前基础脱敏（手机号/身份证号，默认开）。 */
+  oaMaskSensitive: true,
+  /** 自动办理总开关（默认关，且高风险流程硬编码拒绝）。 */
+  oaAutoHandleEnabled: false,
+  /** 自动办理 dry-run 模式（默认开：只记录命中与审计日志，不真实提交）。 */
+  oaAutoHandleDryRun: true,
+  /** 自动办理每日处理上限（含 dry-run 命中与拒绝记录）。 */
+  oaAutoHandleDailyLimit: 20,
+  /** 自动办理可选白名单条件（来源系统/标题关键词），空数组表示不额外限制；每项为字符串或 { fromUser, typeName, titleKeyword, keyword }。 */
+  oaAutoHandleWhitelist: [],
+  /** 勿扰时段开关（默认关）。 */
+  oaDndEnabled: false,
+  /** 勿扰开始时间（HH:MM，默认 22:00）。 */
+  oaDndStart: '22:00',
+  /** 勿扰结束时间（HH:MM，默认次日 08:00）。 */
+  oaDndEnd: '08:00'
 };
 
 function isObject(value) {
@@ -257,6 +281,27 @@ export const CONFIG_FIELDS = [
     help: '定时扫描"会话有新消息的活跃事项"判断是否已解决；无新消息的事项直接跳过，不重复消耗模型' },
   { key: 'investAwaitTimeoutHours', group: 'auto', label: '追问等待超时（小时）', type: 'number', min: 1, max: 720,
     help: '追问发出后对方超过该时长未回：只加提醒事件，不关闭事项、不自动重发' },
+
+  { key: 'oaWidgetEnabled', group: 'oa', label: '启用 OA 桌面待办小工具', type: 'boolean',
+    help: '开启后按轮询间隔通过本机 EpointMsg MCP 只读拉取消息中心并归纳待办（桌面端不接触 OA 令牌）' },
+  { key: 'oaUseMock', group: 'oa', label: 'OA 模拟回放模式（测试用）', type: 'boolean',
+    help: '使用内置脱敏样本回放，便于离线验证研判与小工具效果' },
+  { key: 'oaPollIntervalSec', group: 'oa', label: 'OA 消息轮询间隔（秒）', type: 'number', min: 30, max: 3600 },
+  { key: 'oaMaskSensitive', group: 'oa', label: 'AI 研判前基础脱敏', type: 'boolean',
+    help: '发送邮件摘要给模型前对手机号/身份证号进行脱敏' },
+  { key: 'oaAutoHandleEnabled', group: 'oa', label: '启用安全白名单自动办理', type: 'boolean',
+    help: '默认关闭；严禁对审批、资金、人事、发文等高风险流程启用' },
+  { key: 'oaAutoHandleDryRun', group: 'oa', label: '自动办理仅演练（Dry-Run）', type: 'boolean',
+    help: '开启时只记录「将会办理」的审计日志，不执行真实提交' },
+  { key: 'oaAutoHandleDailyLimit', group: 'oa', label: '自动办理每日上限', type: 'number', min: 1, max: 200,
+    help: '超过每日上限后停止自动办理，剩余消息留待人工处理' },
+  { key: 'oaAutoHandleWhitelist', group: 'oa', label: '自动办理白名单条件（可选）', type: 'json', maxItems: 50,
+    help: '空数组表示不额外限制；每项可为关键词字符串，或 { fromUser, typeName, titleKeyword, keyword } 对象' },
+  { key: 'oaDndEnabled', group: 'oa', label: '启用勿扰时段', type: 'boolean',
+    help: '勿扰时段内暂缓 P0 弹窗与日程提醒，离开勿扰时段后补发一次' },
+  { key: 'oaDndStart', group: 'oa', label: '勿扰开始时间（HH:MM）', type: 'text', placeholder: '22:00',
+    help: '支持跨午夜，例如 22:00 到次日 08:00' },
+  { key: 'oaDndEnd', group: 'oa', label: '勿扰结束时间（HH:MM）', type: 'text', placeholder: '08:00' },
 
   { key: 'investEngine', group: 'auto', label: '排查引擎', type: 'select',
     options: ['auto', 'claude-code', 'quick'],

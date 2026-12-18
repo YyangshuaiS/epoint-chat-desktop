@@ -8,9 +8,11 @@ import { registerIpc } from './ipc.js';
 import { setupTray, destroyTray } from './tray.js';
 import { setupNotifier } from './notifier.js';
 import { registerShortcuts, unregisterShortcuts } from './shortcuts.js';
+import { OaWidgetManager } from './oa-widget.js';
 
 let mainWindow: BrowserWindow | null = null;
 let runtime: DesktopRuntime | null = null;
+let oaWidget: OaWidgetManager | null = null;
 let cleanupIpc: (() => void) | null = null;
 let cleanupNotifier: (() => void) | null = null;
 let isQuitting = false;
@@ -74,9 +76,11 @@ app.on('second-instance', () => {
 app.whenReady().then(async () => {
   runtime = await createDesktopRuntime();
   createWindow();
+  oaWidget = new OaWidgetManager({ runtime });
   cleanupIpc = registerIpc({
     runtime,
-    getWindow: () => mainWindow
+    getWindow: () => mainWindow,
+    oaWidget
   });
   cleanupNotifier = setupNotifier({
     runtime,
@@ -93,11 +97,18 @@ app.whenReady().then(async () => {
       app.quit();
     }
   });
+  // 启动时按总开关拉起浮窗（关闭状态不创建窗口）
+  oaWidget.syncWithConfig();
 });
 
 app.on('before-quit', () => {
   isQuitting = true;
   unregisterShortcuts();
+  // 主程序退出时同步销毁独立浮窗，并先把位置落盘
+  if (oaWidget) {
+    oaWidget.destroy();
+    oaWidget = null;
+  }
   if (cleanupNotifier) {
     cleanupNotifier();
     cleanupNotifier = null;

@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { invoke } from '../lib/ipc';
 
-export type NavTab = 'workbench' | 'messages' | 'reports' | 'audit' | 'settings';
+export type NavTab = 'workbench' | 'messages' | 'oa' | 'reports' | 'audit' | 'settings';
 
 export interface ToastItem {
   id: string;

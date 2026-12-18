@@ -5,7 +5,7 @@
  * - 初始化独立本地 SQLite（~/.epoint-chat-desktop/panel.db）
  * - 装配 McpBridge / Syncer / DigestEngine / ItemEngine / TodoEngine / ReportEngine / CaseRunner / Sender / Investigator
  * - 注入独立 DeepSeekLlm
- * - 启动 4 个后台调度循环（同步、队列分析、批量解决复核、排查超时巡检）
+ * - 启动 5 个后台调度循环（同步、队列分析、批量解决复核、排查超时巡检、OA 消息轮询）
  * - 向 IPC 广播实时事件
  */
 import { appendFileSync, mkdirSync } from 'node:fs';
@@ -22,6 +22,7 @@ import { ReportEngine } from '../../core/engine/report.js';
 import { CaseRunner } from '../../core/case/runner.js';
 import { Investigator } from '../../core/case/investigator.js';
 import { Sender } from '../../core/send/sender.js';
+import { OaService } from '../../core/oa/service.js';
 import { createApi, createPatchStatus } from '../../core/api/routes.js';
 import { DeepSeekLlm } from './deepseek-llm.js';
 
@@ -82,6 +83,7 @@ export interface DesktopRuntime {
   report: any;
   caseRunner: any;
   investigator: any;
+  oa: any;
   sender: any;
   llm: DeepSeekLlm;
   dispatch: (payload: { op: string; args?: Record<string, unknown> }) => Promise<{ ok: boolean; data?: unknown; error?: string }>;
@@ -213,6 +215,14 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
     }
   });
   items.investigator = investigator;
+  const oa = new OaService({
+    store,
+    config,
+    bridge,
+    logger,
+    llm,
+    emit: (type: string, payload: unknown) => emit(type, payload)
+  });
 
   const patchStatus = createPatchStatus(config);
   const dispatch = createApi({
@@ -228,6 +238,7 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
     caseRunner,
     sender,
     investigator,
+    oa,
     llm,
     patchStatus,
     logger
@@ -330,6 +341,65 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
     60
   );
 
+  // OA 消息中心：轮询（总开关关闭时不发任何请求）→ 自动增量研判 → 通知渲染进程
+  loop(
+    'OA 消息轮询',
+    async () => {
+      if (config.oaWidgetEnabled !== true) return null;
+      const poll = await oa.pollOnce();
+      const triage = await oa.triage({ limit: 50 });
+      const autoHandle = config.oaAutoHandleEnabled === true ? await oa.runAutoHandle({ limit: 20 }) : null;
+      if (!poll || !poll.skipped || poll.error || (triage && triage.processed) || (autoHandle && autoHandle.processed)) {
+        emit('oa:updated', {
+          poll: poll
+            ? {
+                skipped: Boolean(poll.skipped),
+                reason: poll.reason || '',
+                fullSync: Boolean(poll.fullSync),
+                changedTypes: poll.changedTypes || [],
+                inserted: poll.inserted || 0,
+                updated: poll.updated || 0,
+                error: poll.error || ''
+              }
+            : null,
+          triage: triage
+            ? {
+                processed: triage.processed || 0,
+                aiCalls: triage.aiCalls || 0,
+                fallback: triage.fallback || 0
+              }
+            : null
+        });
+      }
+      return { poll, triage };
+    },
+    'oaPollIntervalSec',
+    30
+  );
+
+  // OA 提醒调度（每 30 秒）：检查持久化日程并补发错过的提醒，同时清理超期事项
+  loop(
+    'OA 提醒调度',
+    async () => {
+      if (config.oaWidgetEnabled !== true) return null;
+      const schedules = await oa.tickSchedules();
+      const overdue = oa.cleanupOverdue();
+      if (schedules && !schedules.skipped) {
+        emit('oa:updated', {
+          schedules: {
+            fired: schedules.fired || 0,
+            cancelled: schedules.cancelled || 0,
+            p0Alerts: schedules.p0Alerts || 0
+          },
+          overdue: overdue ? overdue.updated || 0 : 0
+        });
+      }
+      return { schedules, overdue };
+    },
+    'oaScheduleTickSec',
+    30
+  );
+
   // 启动后 6 秒做一次轻量同步
   later(() => {
     if (stopped || syncer.running) return;
@@ -374,6 +444,7 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
     report,
     caseRunner,
     investigator,
+    oa,
     sender,
     llm,
     dispatch,
