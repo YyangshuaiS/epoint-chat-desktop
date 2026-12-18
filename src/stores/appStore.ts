@@ -38,9 +38,28 @@ interface AppState {
   dismissToast: (id: string) => void;
 }
 
+const EPCP_THEME_KEY = 'epcp-theme';
+
+function resolveInitialTheme(): 'dark' | 'light' {
+  try {
+    const stored = typeof localStorage !== 'undefined' ? localStorage.getItem(EPCP_THEME_KEY) : null;
+    if (stored === 'light' || stored === 'dark') {
+      if (typeof document !== 'undefined') {
+        document.documentElement.classList.toggle('dark', stored === 'dark');
+      }
+      return stored;
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+  return typeof document !== 'undefined' && !document.documentElement.classList.contains('dark')
+    ? 'light'
+    : 'dark';
+}
+
 export const useAppStore = create<AppState>((set, get) => ({
   tab: 'workbench',
-  theme: 'dark',
+  theme: resolveInitialTheme(),
   navExpanded: true,
   status: null,
   syncProgress: null,
@@ -55,6 +74,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((state) => {
       const next = state.theme === 'dark' ? 'light' : 'dark';
       document.documentElement.classList.toggle('dark', next === 'dark');
+      try {
+        localStorage.setItem(EPCP_THEME_KEY, next);
+      } catch {
+        /* ignore storage errors */
+      }
       return { theme: next };
     }),
 

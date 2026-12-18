@@ -1,18 +1,44 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  RefreshCw,
-  Pin,
-  PanelRight,
-  Monitor,
-  ExternalLink,
-  X,
+  AlertCircle,
+  AlertTriangle,
   Check,
-  ChevronRight,
+  CheckCircle2,
   ChevronDown,
+  ChevronRight,
+  Clock,
+  ExternalLink,
+  Info,
   Link2,
-  AlertTriangle
+  Monitor,
+  Moon,
+  PanelRight,
+  Pin,
+  RefreshCw,
+  Shield,
+  Sun,
+  X,
+  Zap
 } from 'lucide-react';
-import { invoke, subscribeEvents } from '../../lib/ipc';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { ScrollArea } from '@/components/ui/scroll-area';
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue
+} from '@/components/ui/select';
+import { Separator } from '@/components/ui/separator';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { invoke, subscribeEvents } from '@/lib/ipc';
+import { cn } from '@/lib/utils';
+import type { TodoItem } from '@/stores/workbenchStore';
 import {
   type OaAutoLog,
   type OaMessage,
@@ -23,51 +49,155 @@ import {
   isActiveOaMessage,
   isAutoLogDryRun,
   isFilteredOaMessage,
-  isMailReadTracking,
-  priorityMeta
+  isMailReadTracking
 } from './oaUi';
+import { WidgetFeedSkeleton } from './widget/WidgetSkeletons';
+import { WorkbenchTodoFeed, isActionableTodo } from './widget/WorkbenchTodoFeed';
 
-const SECTIONS: Array<{ key: 'P0' | 'P1' | 'P2'; label: string; color: string }> = [
-  { key: 'P0', label: 'P0 紧急必办', color: 'var(--danger)' },
-  { key: 'P1', label: 'P1 重要关注', color: 'var(--warning)' },
-  { key: 'P2', label: 'P2 一般提醒', color: 'var(--brand)' }
+type WidgetTab = 'oa' | 'workbench';
+type WidgetTheme = 'light' | 'dark';
+type DrawerKey = 'auto' | 'filtered' | null;
+
+const WIDGET_TAB_STORAGE_KEY = 'oa-widget-tab';
+const WIDGET_THEME_STORAGE_KEY = 'oa-widget-theme';
+const APP_THEME_STORAGE_KEY = 'epcp-theme';
+
+const SECTIONS: Array<{
+  key: 'P0' | 'P1' | 'P2';
+  label: string;
+  dotClass: string;
+  labelClass: string;
+  badgeVariant: 'p0' | 'p1' | 'p2';
+}> = [
+  {
+    key: 'P0',
+    label: 'P0 紧急必办',
+    dotClass: 'bg-signal-p0',
+    labelClass: 'text-signal-p0',
+    badgeVariant: 'p0'
+  },
+  {
+    key: 'P1',
+    label: 'P1 重要关注',
+    dotClass: 'bg-signal-p1',
+    labelClass: 'text-signal-p1',
+    badgeVariant: 'p1'
+  },
+  {
+    key: 'P2',
+    label: 'P2 一般提醒',
+    dotClass: 'bg-signal-p2',
+    labelClass: 'text-signal-p2',
+    badgeVariant: 'p2'
+  }
 ];
 
-const MODE_OPTIONS: Array<{ id: 'pin' | 'dock' | 'desktop'; label: string; icon: typeof Pin; title: string }> = [
-  { id: 'pin', label: '置顶', icon: Pin, title: '置顶悬浮（始终保持在最前）' },
-  { id: 'dock', label: '贴边', icon: PanelRight, title: '贴边自动隐藏（靠屏幕边缘停靠）' },
-  { id: 'desktop', label: '贴层', icon: Monitor, title: '常规桌面贴层（不遮挡其他窗口）' }
+const MODE_OPTIONS: Array<{
+  id: 'pin' | 'dock' | 'desktop';
+  icon: typeof Pin;
+  label: string;
+  tooltip: string;
+}> = [
+  { id: 'pin', icon: Pin, label: '置顶悬浮', tooltip: '置顶悬浮（始终保持在最前）' },
+  { id: 'dock', icon: PanelRight, label: '贴边自动隐藏', tooltip: '贴边自动隐藏（靠屏幕边缘停靠）' },
+  { id: 'desktop', icon: Monitor, label: '常规桌面贴层', tooltip: '常规桌面贴层（不遮挡其他窗口）' }
 ];
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function readInitialTab(): WidgetTab {
+  try {
+    const saved = localStorage.getItem(WIDGET_TAB_STORAGE_KEY);
+    if (saved === 'workbench' || saved === 'oa') return saved;
+  } catch {
+    /* ignore storage errors */
+  }
+  return 'oa';
+}
+
+function readInitialTheme(): WidgetTheme {
+  try {
+    const widgetSaved = localStorage.getItem(WIDGET_THEME_STORAGE_KEY);
+    if (widgetSaved === 'light' || widgetSaved === 'dark') return widgetSaved;
+    const appSaved = localStorage.getItem(APP_THEME_STORAGE_KEY);
+    if (appSaved === 'light' || appSaved === 'dark') return appSaved;
+  } catch {
+    /* ignore storage errors */
+  }
+  if (typeof document !== 'undefined') {
+    if (document.documentElement.classList.contains('dark')) return 'dark';
+  }
+  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+    return 'dark';
+  }
+  return 'light';
+}
+
 /**
  * OA 桌面待办小工具独立视图（?view=oa-widget）。
  *
- * - 顶部可拖拽栏：标题、未读/P0 角标、一键同步/研判、模式切换、打开主面板、隐藏
- * - 按 P0/P1/P2 分区展示，groupByTemplate: true 折叠系统机器人重复告警（已合并 N 条）
- * - 底部常驻「⚡ 已自动办理」「🛡 已自动过滤」双抽屉
+ * - 双态主题（浅色 Warm Paper / 深色 Machined Slate），支持一键切换与持久化
+ * - 顶部双分类分段切换：OA（P0/P1/P2 分区 + 自动办理/过滤抽屉）| 消息事项（活跃聊天排查工单）
+ * - 全量 shadcn/ui (Radix + Lucide) 控件，所有数据严格走 epcp:invoke 白名单通道
  */
 export function OaWidgetApp() {
+  const [activeTab, setActiveTab] = useState<WidgetTab>(() => readInitialTab());
+  const [theme, setTheme] = useState<WidgetTheme>(() => readInitialTheme());
+
   const [messages, setMessages] = useState<OaMessage[]>([]);
   const [filtered, setFiltered] = useState<OaMessage[]>([]);
   const [autoLogs, setAutoLogs] = useState<OaAutoLog[]>([]);
   const [autoTotal, setAutoTotal] = useState(0);
+  const [todos, setTodos] = useState<TodoItem[]>([]);
   const [widgetState, setWidgetState] = useState<OaWidgetState | null>(null);
-  const [loading, setLoading] = useState(true);
+
+  const [loadingOa, setLoadingOa] = useState(true);
+  const [loadingTodos, setLoadingTodos] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const [autoOpen, setAutoOpen] = useState(false);
-  const [filteredOpen, setFilteredOpen] = useState(false);
+  const [openDrawer, setOpenDrawer] = useState<DrawerKey>(null);
   const [now, setNow] = useState(Date.now());
 
-  const loadMessages = async () => {
+  // 主题类同步到 html.dark
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
+
+  // 监听主窗口 epcp-theme / 浮窗 oa-widget-theme 跨窗口存储变更
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === WIDGET_THEME_STORAGE_KEY && (e.newValue === 'light' || e.newValue === 'dark')) {
+        setTheme(e.newValue);
+      } else if (e.key === APP_THEME_STORAGE_KEY && (e.newValue === 'light' || e.newValue === 'dark')) {
+        let hasWidgetOverride = false;
+        try {
+          const override = localStorage.getItem(WIDGET_THEME_STORAGE_KEY);
+          hasWidgetOverride = override === 'light' || override === 'dark';
+        } catch {
+          hasWidgetOverride = false;
+        }
+        if (!hasWidgetOverride) {
+          setTheme(e.newValue);
+        }
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  const loadOaMessages = async () => {
     try {
       const [activeRes, filteredRes] = await Promise.all([
-        invoke<{ items: OaMessage[]; total: number }>('oaListMessages', { limit: 200, groupByTemplate: true }),
-        invoke<{ items: OaMessage[]; total: number }>('oaListMessages', { limit: 200, groupByTemplate: false })
+        invoke<{ items: OaMessage[]; total: number }>('oaListMessages', {
+          limit: 200,
+          groupByTemplate: true
+        }),
+        invoke<{ items: OaMessage[]; total: number }>('oaListMessages', {
+          limit: 200,
+          groupByTemplate: false
+        })
       ]);
       setMessages((activeRes?.items || []).filter(isActiveOaMessage));
       setFiltered((filteredRes?.items || []).filter(isFilteredOaMessage));
@@ -79,11 +209,28 @@ export function OaWidgetApp() {
 
   const loadAutoLogs = async () => {
     try {
-      const res = await invoke<{ items: OaAutoLog[]; total: number }>('oaListAutoLogs', { limit: 50 });
+      const res = await invoke<{ items: OaAutoLog[]; total: number }>('oaListAutoLogs', {
+        limit: 50
+      });
       setAutoLogs(res?.items || []);
       setAutoTotal(Number(res?.total || 0));
     } catch {
       /* 抽屉日志失败不阻断主列表 */
+    }
+  };
+
+  const loadTodos = async (reportError = false) => {
+    try {
+      const res = await invoke<TodoItem[] | { items?: TodoItem[] }>('listTodos', {
+        status: 'open',
+        limit: 150
+      });
+      const list = Array.isArray(res) ? res : res?.items || [];
+      setTodos(list);
+    } catch (e) {
+      if (reportError) {
+        setError(errorText(e));
+      }
     }
   };
 
@@ -96,22 +243,36 @@ export function OaWidgetApp() {
     }
   };
 
-  const refresh = async () => {
-    await Promise.all([loadMessages(), loadAutoLogs(), loadWidgetState()]);
+  const refreshOa = async () => {
+    await Promise.all([loadOaMessages(), loadAutoLogs(), loadWidgetState()]);
   };
 
   useEffect(() => {
     document.documentElement.style.background = 'transparent';
     document.body.style.background = 'transparent';
-    setLoading(true);
-    refresh().finally(() => setLoading(false));
+
+    setLoadingOa(true);
+    setLoadingTodos(true);
+    refreshOa().finally(() => setLoadingOa(false));
+    loadTodos().finally(() => setLoadingTodos(false));
+
     const unsub = subscribeEvents((event) => {
       if (event.type === 'oa:updated' || event.type === 'oa:remind' || event.type === 'oa:p0_alert') {
-        refresh();
+        refreshOa();
       } else if (event.type === 'oaWidget:state') {
         setWidgetState(event.payload as OaWidgetState);
+      } else if (
+        event.type === 'item:updated' ||
+        event.type === 'invest:concluded' ||
+        event.type === 'invest:round' ||
+        event.type === 'invest:stopped' ||
+        event.type === 'invest:timeout' ||
+        (event.type === 'sync:progress' && event.payload?.phase === 'done')
+      ) {
+        loadTodos();
       }
     });
+
     const timer = setInterval(() => setNow(Date.now()), 30000);
     return () => {
       unsub();
@@ -138,15 +299,43 @@ export function OaWidgetApp() {
   }, [messages]);
 
   const unreadCount = useMemo(() => messages.filter((m) => !m.isRead).length, [messages]);
+  const actionableTodoCount = useMemo(
+    () => todos.filter(isActionableTodo).length,
+    [todos]
+  );
   const currentMode = widgetState?.mode || 'pin';
+  const isSyncing = busy === 'sync-oa' || busy === 'scan-todos';
 
-  const handleSync = async () => {
-    if (busy === 'sync') return;
-    setBusy('sync');
+  const handleTabChange = (next: string) => {
+    const tab: WidgetTab = next === 'workbench' ? 'workbench' : 'oa';
+    setActiveTab(tab);
+    try {
+      localStorage.setItem(WIDGET_TAB_STORAGE_KEY, tab);
+    } catch {
+      /* ignore storage errors */
+    }
+  };
+
+  const handleToggleTheme = () => {
+    setTheme((prev) => {
+      const next: WidgetTheme = prev === 'dark' ? 'light' : 'dark';
+      document.documentElement.classList.toggle('dark', next === 'dark');
+      try {
+        localStorage.setItem(WIDGET_THEME_STORAGE_KEY, next);
+      } catch {
+        /* ignore storage errors */
+      }
+      return next;
+    });
+  };
+
+  const handleSyncOa = async () => {
+    if (busy === 'sync-oa') return;
+    setBusy('sync-oa');
     try {
       await invoke('oaSync', { force: true });
       await invoke('oaTriage', { limit: 50 });
-      await refresh();
+      await refreshOa();
       setError('');
     } catch (e) {
       setError(errorText(e));
@@ -155,11 +344,37 @@ export function OaWidgetApp() {
     }
   };
 
-  const handleVerdict = async (guid: string, action: string, options: Record<string, unknown> = {}) => {
-    setBusy(`${action}:${guid}`);
+  const handleScanTodos = async () => {
+    if (busy === 'scan-todos') return;
+    setBusy('scan-todos');
+    try {
+      await invoke('scanTodos', { immediate: true });
+      await loadTodos(true);
+      setError('');
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleHeaderSync = () => {
+    if (activeTab === 'workbench') {
+      void handleScanTodos();
+    } else {
+      void handleSyncOa();
+    }
+  };
+
+  const handleVerdict = async (
+    guid: string,
+    action: string,
+    options: Record<string, unknown> = {}
+  ) => {
+    setBusy(`oa:${guid}`);
     try {
       await invoke('oaUpdateVerdict', { messageGuid: guid, action, ...options });
-      await refresh();
+      await refreshOa();
       setError('');
     } catch (e) {
       setError(errorText(e));
@@ -177,6 +392,32 @@ export function OaWidgetApp() {
     }
   };
 
+  const handleCompleteTodo = async (todoId: string) => {
+    setBusy(`todo:${todoId}`);
+    try {
+      await invoke('completeTodo', { todoId });
+      await loadTodos();
+      setError('');
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleDismissTodo = async (todoId: string) => {
+    setBusy(`todo:${todoId}`);
+    try {
+      await invoke('dismissTodo', { todoId, scope: 'todo' });
+      await loadTodos();
+      setError('');
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy('');
+    }
+  };
+
   const handleMode = async (mode: string) => {
     try {
       const state = await invoke<OaWidgetState>('oaWidget.setMode', { mode });
@@ -186,9 +427,14 @@ export function OaWidgetApp() {
     }
   };
 
-  const handleOpenMain = async () => {
+  const handleOpenMain = async (opts?: { tab?: WidgetTab; todoId?: string; messageGuid?: string }) => {
     try {
-      await invoke('oaWidget.openMain');
+      const targetTab = opts?.tab || activeTab;
+      await invoke('oaWidget.openMain', {
+        tab: targetTab,
+        todoId: opts?.todoId || '',
+        messageGuid: opts?.messageGuid || ''
+      });
     } catch (e) {
       setError(errorText(e));
     }
@@ -204,411 +450,650 @@ export function OaWidgetApp() {
   };
 
   return (
-    <div className="h-screen w-screen p-1.5" style={{ backgroundColor: 'transparent' }}>
-      <div
-        className="h-full w-full rounded-2xl border overflow-hidden flex flex-col shadow-2xl"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
-      >
-        {/* 顶部可拖拽栏 */}
-        <header
-          className="app-drag shrink-0 px-3 py-2 border-b flex items-center justify-between gap-2"
-          style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
-        >
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: 'var(--success)' }} />
-            <span className="text-[12px] font-semibold truncate">OA 待办小工具</span>
-            {grouped.P0.length > 0 ? (
+    <TooltipProvider delayDuration={350}>
+      <div className="oa-widget-shell h-screen w-screen bg-transparent p-1.5">
+        <div className="flex h-full w-full flex-col overflow-hidden rounded-2xl border border-widget-border-strong bg-background text-foreground shadow-shell-light dark:shadow-shell-dark">
+          {/* Zone 1: Top Drag Header (44px) */}
+          <header className="app-drag flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-widget-toolbar px-2.5">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
               <span
-                className="text-[10px] px-1.5 py-0.5 rounded-full font-semibold shrink-0"
-                style={{ backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }}
-              >
-                P0 {grouped.P0.length}
-              </span>
-            ) : null}
-            <span
-              className="text-[10px] px-1.5 py-0.5 rounded-full shrink-0"
-              style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
-              title="未读待办数 / 待办总数"
-            >
-              {unreadCount}/{messages.length}
-            </span>
-          </div>
+                className={cn(
+                  'size-2 shrink-0 rounded-full',
+                  error ? 'bg-signal-p0' : 'bg-signal-done'
+                )}
+              />
+              <span className="type-widget-title truncate text-foreground">OA 待办小工具</span>
+            </div>
 
-          <div className="app-no-drag flex items-center gap-1 shrink-0">
-            <button
-              onClick={handleSync}
-              disabled={busy === 'sync'}
-              title="同步并研判"
-              className="w-[26px] h-[26px] rounded-md flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${busy === 'sync' ? 'animate-spin' : ''}`} />
-            </button>
-
-            <div
-              className="flex items-center rounded-md p-0.5 border"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-            >
-              {MODE_OPTIONS.map((opt) => {
-                const Icon = opt.icon;
-                const active = currentMode === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    onClick={() => handleMode(opt.id)}
-                    title={opt.title}
-                    className="h-5 px-1.5 rounded flex items-center gap-0.5 text-[10px] cursor-pointer"
-                    style={{
-                      backgroundColor: active ? 'var(--brand-soft)' : 'transparent',
-                      color: active ? 'var(--brand)' : 'var(--text-muted)'
-                    }}
+            <div className="app-no-drag flex shrink-0 items-center gap-1">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={isSyncing}
+                    onClick={handleHeaderSync}
+                    aria-label={activeTab === 'workbench' ? '扫描消息待办' : '同步并研判 OA'}
                   >
-                    <Icon className="w-3 h-3" />
-                    <span>{opt.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+                    <RefreshCw
+                      className={cn(isSyncing && 'animate-spin')}
+                      strokeWidth={1.75}
+                    />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {activeTab === 'workbench' ? '扫描消息待办' : '同步并研判 OA'}
+                </TooltipContent>
+              </Tooltip>
 
-            <button
-              onClick={handleOpenMain}
-              title="打开主面板"
-              className="w-[26px] h-[26px] rounded-md flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={handleHide}
-              title="隐藏小工具"
-              className="w-[26px] h-[26px] rounded-md flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </header>
-
-        {error ? (
-          <div
-            className="shrink-0 px-3 py-1.5 text-[11px] flex items-center gap-1.5 border-b"
-            style={{ backgroundColor: 'var(--danger-soft)', color: 'var(--danger)', borderColor: 'var(--border-subtle)' }}
-          >
-            <AlertTriangle className="w-3 h-3 shrink-0" />
-            <span className="truncate">{error}</span>
-          </div>
-        ) : null}
-
-        {/* 优先级分区待办列表 */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-2 space-y-3">
-          {loading && !messages.length ? (
-            <div className="py-16 text-center text-[12px]" style={{ color: 'var(--text-muted)' }}>
-              正在加载 OA 待办…
-            </div>
-          ) : !messages.length ? (
-            <div className="py-16 text-center space-y-1.5">
-              <div className="text-[13px] font-medium">当前暂无待办事项</div>
-              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                开启 OA 消息归纳总开关后将按轮询间隔自动同步
+              <div
+                className="flex h-7 items-center gap-0.5 rounded-md border border-border bg-background/70 p-0.5"
+                role="group"
+                aria-label="浮窗显示模式"
+              >
+                {MODE_OPTIONS.map((opt) => {
+                  const Icon = opt.icon;
+                  const active = currentMode === opt.id;
+                  return (
+                    <Tooltip key={opt.id}>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          onClick={() => handleMode(opt.id)}
+                          aria-label={opt.label}
+                          aria-pressed={active}
+                          className={cn(
+                            'flex size-[22px] items-center justify-center rounded-sm border transition-colors duration-150 ease-[cubic-bezier(0.2,0,0,1)] cursor-pointer',
+                            active
+                              ? 'border-border/60 bg-card text-foreground shadow-xs'
+                              : 'border-transparent bg-transparent text-muted-foreground hover:text-foreground'
+                          )}
+                        >
+                          <Icon className="size-3" strokeWidth={1.75} />
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent side="bottom">{opt.tooltip}</TooltipContent>
+                    </Tooltip>
+                  );
+                })}
               </div>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={handleToggleTheme}
+                    aria-label={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
+                  >
+                    {theme === 'dark' ? (
+                      <Sun strokeWidth={1.75} />
+                    ) : (
+                      <Moon strokeWidth={1.75} />
+                    )}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
+                </TooltipContent>
+              </Tooltip>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() => handleOpenMain({ tab: activeTab })}
+                    aria-label="打开主面板"
+                  >
+                    <ExternalLink strokeWidth={1.75} />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {activeTab === 'workbench' ? '打开排查工作台' : '打开主面板'}
+                </TooltipContent>
+              </Tooltip>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={handleHide}
+                    aria-label="隐藏小工具"
+                    className="text-muted-foreground hover:text-foreground"
+                  >
+                    <X strokeWidth={1.75} />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">隐藏小工具</TooltipContent>
+              </Tooltip>
+            </div>
+          </header>
+
+          {/* Zone 2: Dual Category Segmented Tabs (OA | 消息事项) */}
+          <div className="shrink-0 border-b border-border bg-background px-2.5 py-1.5">
+            <Tabs value={activeTab} onValueChange={handleTabChange}>
+              <TabsList className="grid w-full grid-cols-2">
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <TabsTrigger value="oa">
+                      <span>OA</span>
+                      {grouped.P0.length > 0 ? (
+                        <Badge
+                          variant="p0"
+                          className="h-[18px] px-1.5 type-widget-mono"
+                        >
+                          {grouped.P0.length}/{messages.length}
+                        </Badge>
+                      ) : (
+                        <Badge
+                          variant="neutral"
+                          className="h-[18px] px-1.5 type-widget-mono"
+                        >
+                          {messages.length}
+                        </Badge>
+                      )}
+                    </TabsTrigger>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">
+                    P0 紧急 {grouped.P0.length} · 未读 {unreadCount} / 待办 {messages.length}
+                  </TooltipContent>
+                </Tooltip>
+
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <TabsTrigger value="workbench">
+                      <span>消息事项</span>
+                      {actionableTodoCount > 0 ? (
+                        <Badge
+                          variant="p1"
+                          className="h-[18px] px-1.5 type-widget-mono"
+                        >
+                          {actionableTodoCount}/{todos.length}
+                        </Badge>
+                      ) : (
+                        <Badge
+                          variant="neutral"
+                          className="h-[18px] px-1.5 type-widget-mono"
+                        >
+                          {todos.length}
+                        </Badge>
+                      )}
+                    </TabsTrigger>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">
+                    待我拍板 {actionableTodoCount} / 活跃事项 {todos.length}
+                  </TooltipContent>
+                </Tooltip>
+              </TabsList>
+            </Tabs>
+          </div>
+
+          {/* Zone 3: Conditional Dismissible Error Strip */}
+          {error ? (
+            <div className="flex shrink-0 items-center gap-1.5 border-b border-signal-p0-border bg-signal-p0-soft px-2.5 py-1.5 text-signal-p0">
+              <AlertTriangle className="size-3.5 shrink-0" strokeWidth={1.75} />
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="min-w-0 flex-1 truncate type-widget-meta">{error}</span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" align="start">
+                  {error}
+                </TooltipContent>
+              </Tooltip>
+              <button
+                type="button"
+                onClick={() => setError('')}
+                aria-label="关闭错误提示"
+                className="flex size-5 shrink-0 items-center justify-center rounded-sm text-signal-p0 hover:bg-signal-p0/10 cursor-pointer"
+              >
+                <X className="size-3" strokeWidth={1.75} />
+              </button>
+            </div>
+          ) : null}
+
+          {/* Zone 4: Scrollable Feed */}
+          <ScrollArea className="min-h-0 flex-1">
+            <div className="px-2.5 py-2.5">
+              {activeTab === 'oa' ? (
+                loadingOa && !messages.length ? (
+                  <WidgetFeedSkeleton />
+                ) : !messages.length ? (
+                  <div className="flex flex-col items-center gap-2 px-4 py-12 text-center">
+                    <CheckCircle2
+                      className="size-6 text-muted-foreground/60"
+                      strokeWidth={1.75}
+                    />
+                    <div className="type-widget-card-title text-foreground">当前暂无 OA 待办</div>
+                    <div className="type-widget-meta text-muted-foreground">
+                      开启 OA 消息归纳总开关后将按轮询间隔自动同步
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      onClick={handleSyncOa}
+                      disabled={busy === 'sync-oa'}
+                      className="mt-1"
+                    >
+                      立即同步并研判
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-3.5">
+                    {SECTIONS.map((section) => {
+                      const list = grouped[section.key];
+                      if (!list.length) return null;
+                      return (
+                        <section key={section.key} className="flex flex-col gap-2">
+                          <div className="flex items-center gap-1.5 px-0.5">
+                            <span
+                              className={cn('size-1.5 shrink-0 rounded-full', section.dotClass)}
+                            />
+                            <span className={cn('type-widget-section', section.labelClass)}>
+                              {section.label}
+                            </span>
+                            <span className="type-widget-mono text-muted-foreground">
+                              {list.length}
+                            </span>
+                          </div>
+
+                          {list.map((msg) => {
+                            const ddl = formatDdl(msg.ddlAt, now);
+                            const mailRead = isMailReadTracking(msg);
+                            const isCardBusy = busy === `oa:${msg.messageGuid}`;
+                            const isP0 = section.key === 'P0';
+                            const primarySummary = msg.actionSummary || msg.reason || '';
+                            const extraReason =
+                              msg.actionSummary && msg.reason && msg.reason !== msg.actionSummary
+                                ? msg.reason
+                                : '';
+
+                            return (
+                              <Card
+                                key={msg.messageGuid}
+                                className={cn(
+                                  'p-2.5',
+                                  isP0
+                                    ? 'border-signal-p0-border bg-signal-p0-soft/25 hover:border-signal-p0/55'
+                                    : 'border-border bg-card hover:border-widget-border-strong',
+                                  isCardBusy && 'pointer-events-none opacity-60'
+                                )}
+                              >
+                                {/* Row 1: Signal Header */}
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <Badge variant={section.badgeVariant}>{section.key}</Badge>
+                                  <Badge
+                                    variant="neutral"
+                                    className="max-w-[110px] truncate rounded-sm"
+                                  >
+                                    {msg.typeName || '未分类'}
+                                  </Badge>
+                                  {Number(msg.collapsedCount || 0) > 0 ? (
+                                    <Badge variant="p2" className="type-widget-mono">
+                                      已合并 {Number(msg.collapsedCount)} 条
+                                    </Badge>
+                                  ) : null}
+                                  {ddl ? (
+                                    <Badge
+                                      variant={ddl.overdue ? 'p0' : ddl.urgent ? 'p1' : 'neutral'}
+                                      className="ml-auto shrink-0 type-widget-mono"
+                                    >
+                                      {ddl.overdue ? (
+                                        <AlertCircle data-icon="inline-start" strokeWidth={1.75} />
+                                      ) : (
+                                        <Clock data-icon="inline-start" strokeWidth={1.75} />
+                                      )}
+                                      {ddl.text}
+                                    </Badge>
+                                  ) : null}
+                                </div>
+
+                                {/* Row 2: Title & Origin */}
+                                <div className="flex flex-col gap-0.5">
+                                  <Tooltip>
+                                    <TooltipTrigger asChild>
+                                      <div className="type-widget-card-title line-clamp-2 text-foreground">
+                                        {msg.title}
+                                      </div>
+                                    </TooltipTrigger>
+                                    <TooltipContent side="top" align="start">
+                                      {msg.title}
+                                    </TooltipContent>
+                                  </Tooltip>
+
+                                  <div className="flex min-w-0 items-center gap-1.5">
+                                    <span className="type-widget-meta truncate text-muted-foreground">
+                                      {msg.fromUser || '未知发件人'}
+                                    </span>
+                                    <span className="shrink-0 text-muted-foreground/50">·</span>
+                                    <span className="shrink-0 type-widget-mono text-muted-foreground">
+                                      {fmtOaShortTime(msg.sendTime)}
+                                    </span>
+                                    {mailRead ? (
+                                      <Badge variant="p1" className="ml-auto shrink-0">
+                                        邮件已读·持续追踪
+                                      </Badge>
+                                    ) : null}
+                                  </div>
+                                </div>
+
+                                {/* Row 3: Progressive Triage Summary */}
+                                {primarySummary ? (
+                                  <div className="flex items-start gap-1">
+                                    <div className="min-w-0 flex-1 type-widget-body line-clamp-2 text-widget-ink-secondary">
+                                      {primarySummary}
+                                    </div>
+                                    {extraReason ? (
+                                      <Tooltip>
+                                        <TooltipTrigger asChild>
+                                          <button
+                                            type="button"
+                                            aria-label="查看研判依据"
+                                            className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground cursor-pointer"
+                                          >
+                                            <Info className="size-3" strokeWidth={1.75} />
+                                          </button>
+                                        </TooltipTrigger>
+                                        <TooltipContent side="top" align="end">
+                                          {extraReason}
+                                        </TooltipContent>
+                                      </Tooltip>
+                                    ) : null}
+                                  </div>
+                                ) : null}
+
+                                {/* Row 4: Inline Action Bar */}
+                                <Separator className="bg-border/70" />
+                                <div className="flex items-center justify-between gap-1.5">
+                                  <Tooltip>
+                                    <TooltipTrigger asChild>
+                                      <Button
+                                        variant="outline"
+                                        size="xs"
+                                        disabled={!msg.linkUrl || isCardBusy}
+                                        onClick={() => handleOpenUrl(msg.linkUrl, msg.title)}
+                                      >
+                                        <Link2 data-icon="inline-start" strokeWidth={1.75} />
+                                        打开原 OA
+                                      </Button>
+                                    </TooltipTrigger>
+                                    <TooltipContent side="top">
+                                      {msg.linkUrl
+                                        ? '通过客户端免登链路打开原 OA'
+                                        : '该消息没有原文链接'}
+                                    </TooltipContent>
+                                  </Tooltip>
+
+                                  <div className="flex shrink-0 items-center gap-1">
+                                    <Select
+                                      value={String(msg.priority || 'P2')}
+                                      disabled={isCardBusy}
+                                      onValueChange={(value) =>
+                                        handleVerdict(msg.messageGuid, 'setPriority', {
+                                          priority: value
+                                        })
+                                      }
+                                    >
+                                      <SelectTrigger
+                                        size="xs"
+                                        aria-label="修改优先级"
+                                        className="w-[58px] type-widget-mono"
+                                      >
+                                        <SelectValue />
+                                      </SelectTrigger>
+                                      <SelectContent>
+                                        <SelectGroup>
+                                          <SelectItem value="P0">
+                                            <span className="inline-flex items-center gap-1.5 type-widget-mono">
+                                              <span className="size-1.5 rounded-full bg-signal-p0" />
+                                              P0
+                                            </span>
+                                          </SelectItem>
+                                          <SelectItem value="P1">
+                                            <span className="inline-flex items-center gap-1.5 type-widget-mono">
+                                              <span className="size-1.5 rounded-full bg-signal-p1" />
+                                              P1
+                                            </span>
+                                          </SelectItem>
+                                          <SelectItem value="P2">
+                                            <span className="inline-flex items-center gap-1.5 type-widget-mono">
+                                              <span className="size-1.5 rounded-full bg-signal-p2" />
+                                              P2
+                                            </span>
+                                          </SelectItem>
+                                        </SelectGroup>
+                                      </SelectContent>
+                                    </Select>
+
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      disabled={isCardBusy}
+                                      onClick={() => handleVerdict(msg.messageGuid, 'done')}
+                                      className="text-signal-done hover:bg-signal-done-soft hover:text-signal-done"
+                                    >
+                                      <Check data-icon="inline-start" strokeWidth={1.75} />
+                                      完成
+                                    </Button>
+
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      disabled={isCardBusy}
+                                      onClick={() => handleVerdict(msg.messageGuid, 'ignored')}
+                                      className="text-muted-foreground hover:text-foreground"
+                                    >
+                                      忽略
+                                    </Button>
+                                  </div>
+                                </div>
+                              </Card>
+                            );
+                          })}
+                        </section>
+                      );
+                    })}
+                  </div>
+                )
+              ) : loadingTodos && !todos.length ? (
+                <WidgetFeedSkeleton />
+              ) : (
+                <WorkbenchTodoFeed
+                  items={todos}
+                  now={now}
+                  busyKey={busy}
+                  scanning={busy === 'scan-todos'}
+                  onScan={handleScanTodos}
+                  onOpenTodo={(todoId) => handleOpenMain({ tab: 'workbench', todoId })}
+                  onCompleteTodo={handleCompleteTodo}
+                  onDismissTodo={handleDismissTodo}
+                />
+              )}
+            </div>
+          </ScrollArea>
+
+          {/* Zone 5: Contextual Footer Dock */}
+          {activeTab === 'oa' ? (
+            <div className="shrink-0 border-t border-border bg-widget-toolbar">
+              {/* Drawer 1: 已自动办理 */}
+              <Collapsible
+                open={openDrawer === 'auto'}
+                onOpenChange={(open) => setOpenDrawer(open ? 'auto' : null)}
+              >
+                <CollapsibleTrigger asChild>
+                  <button
+                    type="button"
+                    className="flex h-9 w-full items-center justify-between px-3 transition-colors duration-150 ease-[cubic-bezier(0.2,0,0,1)] hover:bg-accent cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Zap className="size-3.5 text-signal-p1" strokeWidth={1.75} />
+                      <span className="type-widget-section text-foreground">已自动办理</span>
+                      <Badge variant="neutral" className="type-widget-mono">
+                        {autoTotal || autoLogs.length}
+                      </Badge>
+                    </span>
+                    {openDrawer === 'auto' ? (
+                      <ChevronDown className="size-3.5 text-muted-foreground" strokeWidth={1.75} />
+                    ) : (
+                      <ChevronRight className="size-3.5 text-muted-foreground" strokeWidth={1.75} />
+                    )}
+                  </button>
+                </CollapsibleTrigger>
+                <CollapsibleContent>
+                  <ScrollArea className="max-h-40">
+                    <div className="flex flex-col gap-1.5 px-2.5 pb-2.5">
+                      {!autoLogs.length ? (
+                        <div className="py-2 text-center type-widget-meta text-muted-foreground">
+                          暂无自动办理记录
+                        </div>
+                      ) : (
+                        autoLogs.map((log) => {
+                          const dryRun = isAutoLogDryRun(log.mode);
+                          const isRiskOrDegraded =
+                            log.status === 'rejected_high_risk' || log.status === 'degraded';
+                          return (
+                            <div
+                              key={log.id}
+                              className="flex flex-col gap-1 rounded-lg border border-border bg-card p-2"
+                            >
+                              <div className="flex flex-wrap items-center gap-1">
+                                <Badge variant={dryRun ? 'p1' : 'done'}>
+                                  {dryRun ? 'Dry-Run 演练' : '真实执行'}
+                                </Badge>
+                                <Badge variant={isRiskOrDegraded ? 'p0' : 'neutral'}>
+                                  {autoLogStatusLabel(log.status)}
+                                </Badge>
+                                <span className="ml-auto shrink-0 type-widget-mono text-muted-foreground">
+                                  {fmtOaShortTime(log.createdAt)}
+                                </span>
+                              </div>
+                              <div className="type-widget-meta truncate font-medium text-foreground">
+                                {log.messageTitle || log.messageGuid}
+                              </div>
+                              {log.reason ? (
+                                <div className="type-widget-meta line-clamp-2 text-muted-foreground">
+                                  {log.reason}
+                                </div>
+                              ) : null}
+                              {log.linkUrl ? (
+                                <div className="flex justify-start">
+                                  <Button
+                                    variant="link"
+                                    size="xs"
+                                    onClick={() => handleOpenUrl(log.linkUrl, log.messageTitle || '')}
+                                    className="h-5 px-0 type-widget-meta"
+                                  >
+                                    <Link2 data-icon="inline-start" strokeWidth={1.75} />
+                                    原文链接
+                                  </Button>
+                                </div>
+                              ) : null}
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </ScrollArea>
+                </CollapsibleContent>
+              </Collapsible>
+
+              <Separator />
+
+              {/* Drawer 2: 已自动过滤 */}
+              <Collapsible
+                open={openDrawer === 'filtered'}
+                onOpenChange={(open) => setOpenDrawer(open ? 'filtered' : null)}
+              >
+                <CollapsibleTrigger asChild>
+                  <button
+                    type="button"
+                    className="flex h-9 w-full items-center justify-between px-3 transition-colors duration-150 ease-[cubic-bezier(0.2,0,0,1)] hover:bg-accent cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Shield className="size-3.5 text-muted-foreground" strokeWidth={1.75} />
+                      <span className="type-widget-section text-widget-ink-secondary">
+                        已自动过滤
+                      </span>
+                      <Badge variant="neutral" className="type-widget-mono">
+                        {filtered.length}
+                      </Badge>
+                    </span>
+                    {openDrawer === 'filtered' ? (
+                      <ChevronDown className="size-3.5 text-muted-foreground" strokeWidth={1.75} />
+                    ) : (
+                      <ChevronRight className="size-3.5 text-muted-foreground" strokeWidth={1.75} />
+                    )}
+                  </button>
+                </CollapsibleTrigger>
+                <CollapsibleContent>
+                  <ScrollArea className="max-h-40">
+                    <div className="flex flex-col gap-1.5 px-2.5 pb-2.5">
+                      {!filtered.length ? (
+                        <div className="py-2 text-center type-widget-meta text-muted-foreground">
+                          暂无已过滤消息
+                        </div>
+                      ) : (
+                        filtered.map((msg) => {
+                          const isRescuing = busy === `oa:${msg.messageGuid}`;
+                          return (
+                            <div
+                              key={msg.messageGuid}
+                              className={cn(
+                                'flex flex-col gap-1 rounded-lg border border-border bg-card p-2',
+                                isRescuing && 'pointer-events-none opacity-60'
+                              )}
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <span className="min-w-0 flex-1 truncate type-widget-meta font-medium text-foreground">
+                                  {msg.title}
+                                </span>
+                                <span className="shrink-0 type-widget-mono text-muted-foreground">
+                                  {fmtOaShortTime(msg.sendTime)}
+                                </span>
+                              </div>
+                              <div className="truncate type-widget-meta text-muted-foreground">
+                                {msg.fromUser || '未知发件人'} · {msg.reason || '已过滤'}
+                              </div>
+                              <div className="flex justify-end">
+                                <Button
+                                  variant="outline"
+                                  size="xs"
+                                  disabled={isRescuing}
+                                  onClick={() =>
+                                    handleVerdict(msg.messageGuid, 'rescue', { remember: true })
+                                  }
+                                >
+                                  捞回并记住
+                                </Button>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </ScrollArea>
+                </CollapsibleContent>
+              </Collapsible>
             </div>
           ) : (
-            SECTIONS.map((section) => {
-              const list = grouped[section.key];
-              if (!list.length) return null;
-              return (
-                <section key={section.key} className="space-y-1.5">
-                  <div className="flex items-center gap-1.5 px-0.5">
-                    <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: section.color }} />
-                    <span className="text-[11px] font-semibold" style={{ color: section.color }}>
-                      {section.label}
-                    </span>
-                    <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                      {list.length}
-                    </span>
-                  </div>
-                  {list.map((msg) => {
-                    const meta = priorityMeta(msg.priority);
-                    const ddl = formatDdl(msg.ddlAt, now);
-                    const mailRead = isMailReadTracking(msg);
-                    const busyKey = busy.endsWith(`:${msg.messageGuid}`) ? busy.split(':')[0] : '';
-                    return (
-                      <div
-                        key={msg.messageGuid}
-                        className="rounded-lg border border-l-[3px] p-2.5 space-y-1.5"
-                        style={{
-                          backgroundColor: 'var(--bg-base)',
-                          borderColor: 'var(--border-subtle)',
-                          borderLeftColor: meta.color
-                        }}
-                      >
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span
-                            className="text-[10px] px-1.5 py-0.5 rounded font-semibold"
-                            style={{ backgroundColor: meta.bg, color: meta.color }}
-                          >
-                            {meta.label}
-                          </span>
-                          <span
-                            className="text-[10px] px-1.5 py-0.5 rounded"
-                            style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
-                          >
-                            {msg.typeName || '未分类'}
-                          </span>
-                          {mailRead ? (
-                            <span
-                              className="text-[10px] px-1.5 py-0.5 rounded border"
-                              style={{
-                                backgroundColor: 'var(--warning-soft)',
-                                color: 'var(--warning)',
-                                borderColor: 'var(--warning)'
-                              }}
-                            >
-                              邮件已读·持续追踪
-                            </span>
-                          ) : null}
-                          {Number(msg.collapsedCount || 0) > 0 ? (
-                            <span
-                              className="text-[10px] px-1.5 py-0.5 rounded"
-                              style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
-                            >
-                              已合并 {Number(msg.collapsedCount)} 条
-                            </span>
-                          ) : null}
-                          {ddl ? (
-                            <span
-                              className="ml-auto text-[10px] px-1.5 py-0.5 rounded font-medium flex items-center gap-0.5 shrink-0"
-                              style={{
-                                backgroundColor: ddl.overdue
-                                  ? 'var(--danger-soft)'
-                                  : ddl.urgent
-                                    ? 'var(--warning-soft)'
-                                    : 'var(--bg-elevated)',
-                                color: ddl.overdue
-                                  ? 'var(--danger)'
-                                  : ddl.urgent
-                                    ? 'var(--warning)'
-                                    : 'var(--text-secondary)'
-                              }}
-                            >
-                              ⏰ {ddl.text}
-                            </span>
-                          ) : null}
-                        </div>
-
-                        <div className="text-[12px] font-semibold leading-snug">{msg.title}</div>
-                        <div className="text-[10.5px] truncate" style={{ color: 'var(--text-muted)' }}>
-                          {msg.fromUser || '未知发件人'} · {fmtOaShortTime(msg.sendTime)}
-                        </div>
-                        {msg.reason ? (
-                          <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                            <span style={{ color: 'var(--text-muted)' }}>研判：</span>
-                            {msg.reason}
-                          </div>
-                        ) : null}
-                        {msg.actionSummary ? (
-                          <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                            <span style={{ color: 'var(--text-muted)' }}>行动：</span>
-                            {msg.actionSummary}
-                          </div>
-                        ) : null}
-
-                        <div className="pt-1.5 border-t flex items-center justify-between gap-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
-                          <button
-                            onClick={() => handleOpenUrl(msg.linkUrl, msg.title)}
-                            disabled={!msg.linkUrl}
-                            title={msg.linkUrl ? '通过客户端免登链路打开原 OA' : '该消息没有原文链接'}
-                            className="flex items-center gap-1 px-2 h-6 rounded text-[11px] border hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                            style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
-                          >
-                            <Link2 className="w-3 h-3" />
-                            打开原 OA
-                          </button>
-                          <div className="flex items-center gap-1">
-                            <select
-                              value={String(msg.priority || 'P2')}
-                              disabled={Boolean(busyKey)}
-                              onChange={(e) =>
-                                handleVerdict(msg.messageGuid, 'setPriority', { priority: e.target.value })
-                              }
-                              title="修改优先级"
-                              className="h-6 px-1 rounded text-[10.5px] border outline-none cursor-pointer"
-                              style={{
-                                backgroundColor: 'var(--bg-elevated)',
-                                borderColor: 'var(--border-subtle)',
-                                color: 'var(--text-secondary)'
-                              }}
-                            >
-                              <option value="P0">P0</option>
-                              <option value="P1">P1</option>
-                              <option value="P2">P2</option>
-                            </select>
-                            <button
-                              onClick={() => handleVerdict(msg.messageGuid, 'done')}
-                              disabled={Boolean(busyKey)}
-                              className="flex items-center gap-0.5 px-1.5 h-6 rounded text-[10.5px] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50"
-                              style={{ color: 'var(--success)' }}
-                            >
-                              <Check className="w-3 h-3" />
-                              完成
-                            </button>
-                            <button
-                              onClick={() => handleVerdict(msg.messageGuid, 'ignored')}
-                              disabled={Boolean(busyKey)}
-                              className="px-1.5 h-6 rounded text-[10.5px] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50"
-                              style={{ color: 'var(--text-muted)' }}
-                            >
-                              忽略
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </section>
-              );
-            })
+            <div className="flex h-7 shrink-0 items-center justify-between border-t border-border bg-widget-toolbar px-3">
+              <span className="type-widget-mono text-muted-foreground">
+                共 {todos.length} 项 · 待拍板 {actionableTodoCount}
+              </span>
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => handleOpenMain({ tab: 'workbench' })}
+                className="h-5 px-1.5 type-widget-meta text-widget-ink-secondary hover:text-foreground"
+              >
+                打开排查工作台
+                <ExternalLink data-icon="inline-end" strokeWidth={1.75} />
+              </Button>
+            </div>
           )}
         </div>
-
-        {/* 底部常驻双抽屉 */}
-        <div
-          className="shrink-0 border-t"
-          style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
-        >
-          <div className="border-b" style={{ borderColor: 'var(--border-subtle)' }}>
-            <button
-              onClick={() => setAutoOpen((v) => !v)}
-              className="w-full px-3 py-2 flex items-center justify-between text-[11px] hover:bg-[var(--bg-hover)] cursor-pointer"
-            >
-              <span className="flex items-center gap-1.5 font-medium">
-                ⚡ 已自动办理 ({autoTotal || autoLogs.length})
-              </span>
-              {autoOpen ? (
-                <ChevronDown className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
-              ) : (
-                <ChevronRight className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
-              )}
-            </button>
-            {autoOpen ? (
-              <div className="px-2.5 pb-2.5 space-y-1.5 max-h-40 overflow-y-auto">
-                {!autoLogs.length ? (
-                  <div className="py-2 text-center text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                    暂无自动办理记录
-                  </div>
-                ) : (
-                  autoLogs.map((log) => (
-                    <div
-                      key={log.id}
-                      className="p-2 rounded-md border text-[10.5px] space-y-1"
-                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-                    >
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span
-                          className="px-1.5 py-0.5 rounded font-medium"
-                          style={{
-                            backgroundColor: isAutoLogDryRun(log.mode) ? 'var(--warning-soft)' : 'var(--success-soft)',
-                            color: isAutoLogDryRun(log.mode) ? 'var(--warning)' : 'var(--success)'
-                          }}
-                        >
-                          {isAutoLogDryRun(log.mode) ? 'Dry-Run 演练' : '真实执行'}
-                        </span>
-                        <span
-                          className="px-1.5 py-0.5 rounded"
-                          style={{
-                            backgroundColor:
-                              log.status === 'rejected_high_risk' || log.status === 'degraded'
-                                ? 'var(--danger-soft)'
-                                : 'var(--bg-elevated)',
-                            color:
-                              log.status === 'rejected_high_risk' || log.status === 'degraded'
-                                ? 'var(--danger)'
-                                : 'var(--text-secondary)'
-                          }}
-                        >
-                          {autoLogStatusLabel(log.status)}
-                        </span>
-                        <span className="ml-auto" style={{ color: 'var(--text-muted)' }}>
-                          {fmtOaShortTime(log.createdAt)}
-                        </span>
-                      </div>
-                      <div className="font-medium truncate">{log.messageTitle || log.messageGuid}</div>
-                      {log.reason ? (
-                        <div style={{ color: 'var(--text-muted)' }}>
-                          <span style={{ color: 'var(--danger)' }}>原因/降级：</span>
-                          {log.reason}
-                        </div>
-                      ) : null}
-                      {log.linkUrl ? (
-                        <button
-                          onClick={() => handleOpenUrl(log.linkUrl, log.messageTitle || '')}
-                          className="flex items-center gap-1 hover:underline cursor-pointer"
-                          style={{ color: 'var(--brand)' }}
-                        >
-                          <Link2 className="w-2.5 h-2.5" /> 原文链接
-                        </button>
-                      ) : null}
-                    </div>
-                  ))
-                )}
-              </div>
-            ) : null}
-          </div>
-
-          <div>
-            <button
-              onClick={() => setFilteredOpen((v) => !v)}
-              className="w-full px-3 py-2 flex items-center justify-between text-[11px] hover:bg-[var(--bg-hover)] cursor-pointer"
-            >
-              <span className="flex items-center gap-1.5 font-medium" style={{ color: 'var(--text-secondary)' }}>
-                🛡 已自动过滤 ({filtered.length})
-              </span>
-              {filteredOpen ? (
-                <ChevronDown className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
-              ) : (
-                <ChevronRight className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
-              )}
-            </button>
-            {filteredOpen ? (
-              <div className="px-2.5 pb-2.5 space-y-1.5 max-h-44 overflow-y-auto">
-                {!filtered.length ? (
-                  <div className="py-2 text-center text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                    暂无已过滤消息
-                  </div>
-                ) : (
-                  filtered.map((msg) => (
-                    <div
-                      key={msg.messageGuid}
-                      className="p-2 rounded-md border text-[10.5px] space-y-1"
-                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate font-medium flex-1">{msg.title}</span>
-                        <span className="shrink-0" style={{ color: 'var(--text-muted)' }}>
-                          {fmtOaShortTime(msg.sendTime)}
-                        </span>
-                      </div>
-                      <div className="truncate" style={{ color: 'var(--text-muted)' }}>
-                        {msg.fromUser || '未知发件人'} · {msg.reason || '已过滤'}
-                      </div>
-                      <div className="flex justify-end">
-                        <button
-                          onClick={() => handleVerdict(msg.messageGuid, 'rescue', { remember: true })}
-                          disabled={Boolean(busy.endsWith(`:${msg.messageGuid}`))}
-                          className="px-2 h-[22px] rounded border text-[10px] font-medium hover:bg-[var(--brand-soft)] cursor-pointer disabled:opacity-50"
-                          style={{ borderColor: 'var(--border-subtle)', color: 'var(--brand)' }}
-                        >
-                          捞回并记住
-                        </button>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            ) : null}
-          </div>
-        </div>
       </div>
-    </div>
+    </TooltipProvider>
   );
 }

@@ -60,8 +60,8 @@ export function App() {
         }
       } else if (event.type === 'nav:openTodo') {
         const todoId = String(event.payload?.todoId || '');
+        setTab('workbench');
         if (todoId) {
-          setTab('workbench');
           selectTodo(todoId);
         }
       } else if (event.type === 'nav:openOa') {

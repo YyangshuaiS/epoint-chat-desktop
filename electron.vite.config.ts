@@ -27,6 +27,11 @@ export default defineConfig({
   },
   renderer: {
     root: resolve(__dirname, 'src'),
+    resolve: {
+      alias: {
+        '@': resolve(__dirname, 'src')
+      }
+    },
     build: {
       rollupOptions: {
         input: {

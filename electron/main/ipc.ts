@@ -377,18 +377,28 @@ export function registerIpc({
             bounds: { x: 0, y: 0, width: 380, height: 640 }
           },
 
-    'oaWidget.openMain': () => {
+    'oaWidget.openMain': (args) => {
       const win = getWindow();
       if (!win || win.isDestroyed()) return { ok: false, error: '主窗口不存在' };
       if (win.isMinimized()) win.restore();
       win.show();
       win.focus();
-      win.webContents.send('epcp:event', {
-        id: `nav-${Date.now()}`,
-        type: 'nav:openOa',
-        payload: {},
-        at: Date.now()
-      });
+      const targetTab = args?.tab === 'workbench' ? 'workbench' : 'oa';
+      if (targetTab === 'workbench') {
+        win.webContents.send('epcp:event', {
+          id: `nav-${Date.now()}`,
+          type: 'nav:openTodo',
+          payload: { todoId: String(args?.todoId || '') },
+          at: Date.now()
+        });
+      } else {
+        win.webContents.send('epcp:event', {
+          id: `nav-${Date.now()}`,
+          type: 'nav:openOa',
+          payload: { messageGuid: String(args?.messageGuid || '') },
+          at: Date.now()
+        });
+      }
       return { ok: true };
     }
   };

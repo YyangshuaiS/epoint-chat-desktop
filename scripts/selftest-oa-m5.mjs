@@ -293,8 +293,13 @@ assertHas(settingsView, 'DeepSeek 官方 API 配置', 'SettingsView.tsx 现有�
 
 // ---------------------------------------------------------------- 4. 安全边界：零凭据接触 + IPC 白名单
 
+const workbenchTodoFeed = source('src/features/oa/widget/WorkbenchTodoFeed.tsx');
+const widgetSkeletons = source('src/features/oa/widget/WidgetSkeletons.tsx');
+
 const rendererFiles = {
   'OaWidgetApp.tsx': widgetApp,
+  'WorkbenchTodoFeed.tsx': workbenchTodoFeed,
+  'WidgetSkeletons.tsx': widgetSkeletons,
   'OaView.tsx': oaView,
   'oaUi.ts': oaUi,
   'oaStore.ts': oaStore,
@@ -328,14 +333,91 @@ const allowedOps = new Set([
   'oaWidget.setMode',
   'oaWidget.getState',
   'oaWidget.openMain',
-  'getSettings'
+  'getSettings',
+  'listTodos',
+  'scanTodos',
+  'completeTodo',
+  'dismissTodo'
 ]);
 const invokeRe = /invoke(?:<[^>\n]*>)?\(\s*['"]([^'"]+)['"]/g;
-for (const [name, text] of Object.entries({ 'OaWidgetApp.tsx': widgetApp, 'OaView.tsx': oaView, 'oaStore.ts': oaStore })) {
+for (const [name, text] of Object.entries({
+  'OaWidgetApp.tsx': widgetApp,
+  'WorkbenchTodoFeed.tsx': workbenchTodoFeed,
+  'WidgetSkeletons.tsx': widgetSkeletons,
+  'OaView.tsx': oaView,
+  'oaStore.ts': oaStore
+})) {
   let match;
   while ((match = invokeRe.exec(text))) {
     const op = match[1];
     assert.ok(allowedOps.has(op), `${name} 使用了非白名单 op：${op}`);
+  }
+}
+
+// ---------------------------------------------------------------- 5. DESIGN.md + shadcn/ui + 双标签与主题改版验收
+
+const designDoc = source('DESIGN.md');
+assertHas(designDoc, 'style: mira', 'DESIGN.md');
+assertHas(designDoc, 'base: radix', 'DESIGN.md');
+assertHas(designDoc, 'iconLibrary: lucide', 'DESIGN.md');
+
+const componentsJson = source('components.json');
+assertHas(componentsJson, 'mira', 'components.json');
+assertHas(componentsJson, '"lucide"', 'components.json');
+assertHas(componentsJson, 'src/styles/tokens.css', 'components.json');
+
+const tokensCss = source('src/styles/tokens.css');
+assertHas(tokensCss, '--bg-base: #f5f7fa;', 'tokens.css 应保留浅色遗留变量');
+assertHas(tokensCss, '--bg-base: #0f1115;', 'tokens.css 应保留深色遗留变量');
+assertHas(tokensCss, '@import "./widget-theme.css";', 'tokens.css 应引入 widget-theme.css');
+
+const widgetThemeCss = source('src/styles/widget-theme.css');
+assertHas(widgetThemeCss, '@custom-variant dark', 'widget-theme.css');
+assertHas(widgetThemeCss, '--signal-p0:', 'widget-theme.css');
+assertHas(widgetThemeCss, '--signal-done:', 'widget-theme.css');
+assertHas(widgetThemeCss, '@utility type-widget-title', 'widget-theme.css');
+assertHas(widgetThemeCss, '@utility type-widget-mono', 'widget-theme.css');
+
+for (const uiFile of [
+  'button.tsx',
+  'badge.tsx',
+  'tabs.tsx',
+  'card.tsx',
+  'scroll-area.tsx',
+  'collapsible.tsx',
+  'select.tsx',
+  'tooltip.tsx',
+  'separator.tsx',
+  'skeleton.tsx'
+]) {
+  const uiSrc = source(`src/components/ui/${uiFile}`);
+  assert.ok(uiSrc.length > 0, `src/components/ui/${uiFile} 应存在`);
+}
+
+// 双标签、主题切换与主窗口深链
+assertHas(widgetApp, '消息事项', 'OaWidgetApp.tsx 应包含消息事项标签');
+assertHas(widgetApp, 'oa-widget-tab', 'OaWidgetApp.tsx 应持久化分类标签');
+assertHas(widgetApp, 'oa-widget-theme', 'OaWidgetApp.tsx 应支持浮窗主题切换与持久化');
+assertHas(widgetApp, 'epcp-theme', 'OaWidgetApp.tsx 应同步主窗口主题');
+assertHas(widgetApp, "'listTodos'", 'OaWidgetApp.tsx 应拉取消息待办');
+assertHas(widgetApp, "'scanTodos'", 'OaWidgetApp.tsx 应支持扫描消息待办');
+assertHas(widgetApp, "'completeTodo'", 'OaWidgetApp.tsx 应支持完成消息待办');
+assertHas(widgetApp, "'dismissTodo'", 'OaWidgetApp.tsx 应支持忽略消息待办');
+assertHas(widgetApp, "'item:updated'", 'OaWidgetApp.tsx 应订阅工作台事件');
+assertHas(workbenchTodoFeed, '待我拍板', 'WorkbenchTodoFeed.tsx 应分组展示待我拍板');
+assertHas(workbenchTodoFeed, '置顶与排查中', 'WorkbenchTodoFeed.tsx 应分组展示置顶与排查中');
+assertHas(workbenchTodoFeed, '打开工单', 'WorkbenchTodoFeed.tsx 应支持打开工单');
+assertHas(ipcMain, "'nav:openTodo'", 'ipc.ts oaWidget.openMain 应支持工作台深链');
+assertHas(appStore, 'epcp-theme', 'appStore.ts 应持久化主窗口主题');
+
+// 禁止旧版左侧粗条纹与原始 Unicode Emoji
+for (const [name, text] of Object.entries({
+  'OaWidgetApp.tsx': widgetApp,
+  'WorkbenchTodoFeed.tsx': workbenchTodoFeed,
+  'WidgetSkeletons.tsx': widgetSkeletons
+})) {
+  for (const banned of ['border-l-[3px]', '⏰', '⚡', '🛡', '<select']) {
+    assertNotHas(text, banned, `${name} 应遵守 DESIGN.md 禁止项`);
   }
 }
 
