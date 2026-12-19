@@ -1,0 +1,151 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" width="1200" height="620">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B0E14"/>
+      <stop offset="100%" stop-color="#131926"/>
+    </linearGradient>
+    <linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="50%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#22C55E"/>
+    </linearGradient>
+    <linearGradient id="cardBlue" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#172236"/>
+      <stop offset="100%" stop-color="#121824"/>
+    </linearGradient>
+    <linearGradient id="cardAmber" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#241E14"/>
+      <stop offset="100%" stop-color="#161412"/>
+    </linearGradient>
+    <linearGradient id="cardGreen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#12261E"/>
+      <stop offset="100%" stop-color="#101815"/>
+    </linearGradient>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="110%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#000000" flood-opacity="0.4"/>
+    </filter>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#60A5FA"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#4ADE80"/>
+    </marker>
+  </defs>
+
+  <style>
+    .f { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif; }
+    .m { font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace; }
+  </style>
+
+  <rect width="1200" height="620" rx="20" fill="url(#bg)"/>
+  <rect x="0.5" y="0.5" width="1199" height="619" rx="20" fill="none" stroke="#243047"/>
+
+  <!-- Header -->
+  <text x="48" y="54" class="f" fill="#F8FAFC" font-size="25" font-weight="700">新点通讯工作台（Epoint Chat Desktop）能力全景架构</text>
+  <text x="48" y="80" class="f" fill="#94A3B8" font-size="13.5">即时通讯 + OA 消息中心双引擎统一归纳 · Claude Code 只读代码排查 · 独立悬浮小工具 · 主备模型高可用</text>
+  <rect x="48" y="96" width="1104" height="2.5" rx="1.25" fill="url(#brandGrad)" opacity="0.8"/>
+
+  <!-- Column 1: Data Sources -->
+  <text x="48" y="132" class="f" fill="#60A5FA" font-size="12" font-weight="700">01 · 本机只读数据源（零凭证泄露）</text>
+
+  <g filter="url(#shadow)">
+    <rect x="48" y="146" width="276" height="170" rx="14" fill="url(#cardBlue)" stroke="#2A3B58"/>
+  </g>
+  <rect x="66" y="164" width="68" height="22" rx="6" fill="#1D4ED8" opacity="0.28" stroke="#3B82F6"/>
+  <text x="100" y="179" text-anchor="middle" class="f" fill="#93C5FD" font-size="11" font-weight="600">即时通讯</text>
+  <text x="66" y="210" class="f" fill="#F8FAFC" font-size="16" font-weight="700">EpointMsg 聊天消息</text>
+  <text x="66" y="234" class="f" fill="#CBD5E1" font-size="12">• 本地 MCP 增量拉取私聊 / 群聊</text>
+  <text x="66" y="254" class="f" fill="#CBD5E1" font-size="12">• 结构化识别 @我 / 引用回复 / 截图</text>
+  <text x="66" y="274" class="f" fill="#CBD5E1" font-size="12">• 按配置人员与群成员自动归属项目</text>
+  <text x="66" y="294" class="f" fill="#94A3B8" font-size="11.5">• 一键图形化补丁向导，自动备份回滚</text>
+
+  <g filter="url(#shadow)">
+    <rect x="48" y="336" width="276" height="184" rx="14" fill="url(#cardAmber)" stroke="#4C3B22"/>
+  </g>
+  <rect x="66" y="354" width="76" height="22" rx="6" fill="#B45309" opacity="0.3" stroke="#F59E0B"/>
+  <text x="104" y="369" text-anchor="middle" class="f" fill="#FCD34D" font-size="11" font-weight="600">OA 消息中心</text>
+  <text x="66" y="400" class="f" fill="#F8FAFC" font-size="16" font-weight="700">OA 邮件与流程通知</text>
+  <text x="66" y="424" class="f" fill="#CBD5E1" font-size="12">• 覆盖邮件通知 / 反馈 / 待办 / 告警</text>
+  <text x="66" y="444" class="f" fill="#CBD5E1" font-size="12">• 后台静音逐封读取未读邮件完整正文</text>
+  <text x="66" y="464" class="f" fill="#CBD5E1" font-size="12">• 精准解析主送 / 抄送 / 反馈区 @我</text>
+  <text x="66" y="484" class="f" fill="#CBD5E1" font-size="12">• 正文指纹校验：内容真相同才折叠</text>
+  <text x="66" y="504" class="f" fill="#94A3B8" font-size="11.5">• 客户端代调免登，应用不接触 Token</text>
+
+  <!-- Arrows Col 1 -> Col 2 -->
+  <line x1="324" y1="231" x2="386" y2="231" stroke="#60A5FA" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="324" y1="428" x2="386" y2="428" stroke="#60A5FA" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Column 2: Intelligence Core -->
+  <text x="396" y="132" class="f" fill="#38BDF8" font-size="12" font-weight="700">02 · 本地智能内核（规则 + 双模型 + 只读 Agent）</text>
+
+  <g filter="url(#shadow)">
+    <rect x="396" y="146" width="368" height="374" rx="16" fill="#131B2B" stroke="#2D4263" stroke-width="1.2"/>
+  </g>
+
+  <!-- Sub-card 2.1 -->
+  <rect x="414" y="164" width="332" height="96" rx="10" fill="#192338" stroke="#2D3F5F"/>
+  <text x="430" y="188" class="f" fill="#F8FAFC" font-size="14" font-weight="700">智能分流与双层研判引擎</text>
+  <text x="430" y="210" class="f" fill="#CBD5E1" font-size="12">• 聊天事项：去噪 / 责任分级 / 合并 / 解决自动复核</text>
+  <text x="430" y="229" class="f" fill="#CBD5E1" font-size="12">• 纯 @我 结合上下文补全，离线降级并在恢复后精炼</text>
+  <text x="430" y="248" class="f" fill="#CBD5E1" font-size="12">• OA 研判：L1 本地规则 + L2 AI 定级（P0/P1/P2/过滤）</text>
+
+  <!-- Sub-card 2.2 -->
+  <rect x="414" y="274" width="332" height="106" rx="10" fill="#132520" stroke="#1F5240"/>
+  <text x="430" y="298" class="f" fill="#4ADE80" font-size="14" font-weight="700">Claude Code 无头只读代码排查</text>
+  <text x="430" y="320" class="f" fill="#CBD5E1" font-size="12">• 自动检测项目 CLAUDE.md / .mcp.json 作为启动目录</text>
+  <text x="430" y="339" class="f" fill="#CBD5E1" font-size="12">• 强制只读（Read/Grep/Glob + 白名单只读 MCP）</text>
+  <text x="430" y="358" class="f" fill="#CBD5E1" font-size="12">• 多轮 --resume 续接排查 + 45s 防抖 + 证据直跳 IDE</text>
+
+  <!-- Sub-card 2.3 -->
+  <rect x="414" y="394" width="332" height="110" rx="10" fill="#1E1B2E" stroke="#3E3563"/>
+  <text x="430" y="418" class="f" fill="#C4B5FD" font-size="14" font-weight="700">主备大模型自动故障转移 + 安全调度</text>
+  <text x="430" y="440" class="f" fill="#CBD5E1" font-size="12">• 主模型（如内网）不通自动切备选模型，2 分钟熔断</text>
+  <text x="430" y="459" class="f" fill="#CBD5E1" font-size="12">• 持久化日程提醒（DDL 临期 / 勿扰补发 / P0 强提醒）</text>
+  <text x="430" y="478" class="f" fill="#CBD5E1" font-size="12">• 安全白名单自动办理（Dry-Run 演练 / 高风险硬拦截）</text>
+  <text x="430" y="495" class="f" fill="#94A3B8" font-size="11">• 数据全落本地 SQLite + 系统 safeStorage 加密存 Key</text>
+
+  <!-- Arrows Col 2 -> Col 3 -->
+  <line x1="764" y1="231" x2="826" y2="231" stroke="#4ADE80" stroke-width="2" marker-end="url(#arrowGreen)"/>
+  <line x1="764" y1="428" x2="826" y2="428" stroke="#4ADE80" stroke-width="2" marker-end="url(#arrowGreen)"/>
+
+  <!-- Column 3: User Surfaces -->
+  <text x="836" y="132" class="f" fill="#4ADE80" font-size="12" font-weight="700">03 · 双端高频工作界面</text>
+
+  <g filter="url(#shadow)">
+    <rect x="836" y="146" width="316" height="178" rx="14" fill="url(#cardGreen)" stroke="#245943"/>
+  </g>
+  <rect x="854" y="164" width="96" height="22" rx="6" fill="#15803D" opacity="0.3" stroke="#4ADE80"/>
+  <text x="902" y="179" text-anchor="middle" class="f" fill="#86EFAC" font-size="11" font-weight="600">桌面悬浮小工具</text>
+  <text x="854" y="210" class="f" fill="#F8FAFC" font-size="16" font-weight="700">常驻桌面双标签待办浮窗</text>
+  <text x="854" y="234" class="f" fill="#CBD5E1" font-size="12">• 顶部「OA | 消息事项」一键切换</text>
+  <text x="854" y="254" class="f" fill="#CBD5E1" font-size="12">• P0 / P1 / P2 分级折叠与一键分页</text>
+  <text x="854" y="274" class="f" fill="#CBD5E1" font-size="12">• 置顶 / 贴边自动隐藏 / 常规 3 模式</text>
+  <text x="854" y="294" class="f" fill="#CBD5E1" font-size="12">• 多屏 / 竖屏副屏吸附 + 浅深双主题</text>
+  <text x="854" y="312" class="f" fill="#86EFAC" font-size="11">• Win11 5 态系统托盘实时指示状态</text>
+
+  <g filter="url(#shadow)">
+    <rect x="836" y="342" width="316" height="178" rx="14" fill="url(#cardBlue)" stroke="#2A3B58"/>
+  </g>
+  <rect x="854" y="360" width="92" height="22" rx="6" fill="#1D4ED8" opacity="0.28" stroke="#3B82F6"/>
+  <text x="900" y="375" text-anchor="middle" class="f" fill="#93C5FD" font-size="11" font-weight="600">主工作台 6 模块</text>
+  <text x="854" y="406" class="f" fill="#F8FAFC" font-size="16" font-weight="700">排查 · 整理 · OA · 清单 · 审计</text>
+  <text x="854" y="430" class="f" fill="#CBD5E1" font-size="12">• 排查工作台：结论抽屉 + 原位安全回复</text>
+  <text x="854" y="450" class="f" fill="#CBD5E1" font-size="12">• OA 归纳：规则闭环 + 自动办理日志</text>
+  <text x="854" y="470" class="f" fill="#CBD5E1" font-size="12">• 消息整理：IM 气泡流 + 灯箱 + 摘要</text>
+  <text x="854" y="490" class="f" fill="#CBD5E1" font-size="12">• 任务清单：自动生成工时日报导 Excel</text>
+  <text x="854" y="508" class="f" fill="#93C5FD" font-size="11">• Alt+Space 呼出 · Ctrl+K 快捷命令面板</text>
+
+  <!-- Bottom Security Pills -->
+  <rect x="48" y="548" width="1104" height="44" rx="10" fill="#111723" stroke="#1E293B"/>
+  <text x="82" y="575" class="f" fill="#94A3B8" font-size="12.5" font-weight="600">安全与隐私底线：</text>
+  <rect x="200" y="558" width="176" height="24" rx="12" fill="#152E24" stroke="#1F5240"/>
+  <text x="288" y="574" text-anchor="middle" class="f" fill="#86EFAC" font-size="11.5">100% 本地 SQLite 存储</text>
+  <rect x="390" y="558" width="182" height="24" rx="12" fill="#17253D" stroke="#274372"/>
+  <text x="481" y="574" text-anchor="middle" class="f" fill="#93C5FD" font-size="11.5">safeStorage 硬件级加密 Key</text>
+  <rect x="586" y="558" width="178" height="24" rx="12" fill="#2A1F14" stroke="#5A3E1D"/>
+  <text x="675" y="574" text-anchor="middle" class="f" fill="#FCD34D" font-size="11.5">送 AI 前手机/身份证脱敏</text>
+  <rect x="778" y="558" width="176" height="24" rx="12" fill="#291620" stroke="#5B263E"/>
+  <text x="866" y="574" text-anchor="middle" class="f" fill="#FDA4AF" font-size="11.5">高风险流程硬编码拒绝</text>
+  <rect x="968" y="558" width="166" height="24" rx="12" fill="#1E1B2E" stroke="#3E3563"/>
+  <text x="1051" y="574" text-anchor="middle" class="f" fill="#C4B5FD" font-size="11.5">全操作留痕可审计</text>
+</svg>

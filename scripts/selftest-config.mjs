@@ -74,6 +74,22 @@ check('重载后项目映射恢复', reloaded.projects[0].id, 'demo-b');
 applyConfigPatch(config, { evilField: 1 });
 check('白名单外字段被忽略', config.evilField, undefined);
 
+// 8. 备选大模型配置项白名单与持久化往返
+check('默认关闭备选模型故障转移', config.llmFallbackEnabled, false);
+const fbPatch = applyConfigPatch(config, {
+  llmFallbackEnabled: true,
+  llmFallbackBaseUrl: 'https://api.deepseek.com',
+  llmFallbackModel: 'deepseek-chat',
+  llmFallbackReasoningEffort: 'none'
+});
+check('备选模型配置写入无报错', fbPatch.errors, []);
+check('备选模型开关生效', config.llmFallbackEnabled, true);
+check('备选模型地址生效', config.llmFallbackBaseUrl, 'https://api.deepseek.com');
+check('备选模型名称生效', config.llmFallbackModel, 'deepseek-chat');
+check('备选模型推理档生效', config.llmFallbackReasoningEffort, 'none');
+const badFbEffort = applyConfigPatch(config, { llmFallbackReasoningEffort: 'extreme' });
+check('备选模型非法推理档被拒绝', badFbEffort.errors.length, 1);
+
 store.close();
 rmSync(dir, { recursive: true, force: true });
 console.log(`\n共 ${failures} 项失败`);

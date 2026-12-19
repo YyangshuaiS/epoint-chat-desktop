@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" width="1200" height="620">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B0F17"/>
+      <stop offset="100%" stop-color="#141B29"/>
+    </linearGradient>
+    <marker id="arrB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#60A5FA"/>
+    </marker>
+    <marker id="arrG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#4ADE80"/>
+    </marker>
+    <marker id="arrR" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#F87171"/>
+    </marker>
+    <marker id="arrY" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#FBBF24"/>
+    </marker>
+  </defs>
+  <style>
+    .f { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif; }
+    .m { font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace; }
+  </style>
+
+  <rect width="1200" height="620" rx="20" fill="url(#bg)"/>
+  <rect x="0.5" y="0.5" width="1199" height="619" rx="20" fill="none" stroke="#263147"/>
+
+  <text x="48" y="52" class="f" fill="#F8FAFC" font-size="24" font-weight="700">聊天排查闭环 &amp; 主备大模型自动故障转移（内外网无缝切换）</text>
+  <text x="48" y="76" class="f" fill="#94A3B8" font-size="13">从群聊 @我 到代码定位与工时导出全自动串联；内网主模型不通时秒切备选公网模型，不再中断分析</text>
+
+  <!-- LEFT HALF: Chat Investigation Lifecycle -->
+  <rect x="48" y="102" width="560" height="482" rx="16" fill="#131B2B" stroke="#293A57"/>
+  <text x="70" y="134" class="f" fill="#60A5FA" font-size="16" font-weight="700">一、聊天消息 → 代码排查 → 回复 → 工时闭环</text>
+
+  <!-- Step boxes vertical -->
+  <rect x="70" y="152" width="516" height="72" rx="10" fill="#182236" stroke="#2B3F61"/>
+  <rect x="84" y="164" width="24" height="24" rx="12" fill="#2563EB"/>
+  <text x="96" y="180" text-anchor="middle" class="m" fill="#FFFFFF" font-size="12" font-weight="700">1</text>
+  <text x="120" y="176" class="f" fill="#F8FAFC" font-size="13.5" font-weight="700">智能建卡 &amp; 纯 @我 上下文自动补全</text>
+  <text x="120" y="196" class="f" fill="#CBD5E1" font-size="11.5">自动过滤闲聊、引用误判与机器人噪声；遇到单独发「@我」或「这个看下」，</text>
+  <text x="120" y="213" class="f" fill="#93C5FD" font-size="11.5">自动融合 ±5 分钟同发送人正文/截图/链接；按配置人员自动归属对应项目</text>
+
+  <line x1="328" y1="224" x2="328" y2="244" stroke="#60A5FA" stroke-width="2" marker-end="url(#arrB)"/>
+
+  <rect x="70" y="246" width="516" height="82" rx="10" fill="#132520" stroke="#1F5240"/>
+  <rect x="84" y="258" width="24" height="24" rx="12" fill="#16A34A"/>
+  <text x="96" y="274" text-anchor="middle" class="m" fill="#FFFFFF" font-size="12" font-weight="700">2</text>
+  <text x="120" y="270" class="f" fill="#4ADE80" font-size="13.5" font-weight="700">Claude Code 原生无头只读排查（自动降级内置检索）</text>
+  <text x="120" y="290" class="f" fill="#CBD5E1" font-size="11.5">在项目 CLAUDE.md 启动目录运行 claude -p，复用本地 Skills / MCP（如 codegraph）</text>
+  <text x="120" y="307" class="f" fill="#86EFAC" font-size="11.5">强制只读工具约束 · 对方补图 45s 防抖后 --resume 续轮 · 证据代码一键跳 IDEA/VSCode</text>
+  <text x="120" y="322" class="f" fill="#94A3B8" font-size="10.5">状态流转：待排查 → 排查中 R1/R2 → 等回复 / 待发追问 → 结论就绪 → 解决自动复核</text>
+
+  <line x1="328" y1="328" x2="328" y2="348" stroke="#4ADE80" stroke-width="2" marker-end="url(#arrG)"/>
+
+  <rect x="70" y="350" width="516" height="72" rx="10" fill="#182236" stroke="#2B3F61"/>
+  <rect x="84" y="362" width="24" height="24" rx="12" fill="#D97706"/>
+  <text x="96" y="378" text-anchor="middle" class="m" fill="#FFFFFF" font-size="12" font-weight="700">3</text>
+  <text x="120" y="374" class="f" fill="#FCD34D" font-size="13.5" font-weight="700">原位安全回复 &amp; 敏感词/过期版本防呆</text>
+  <text x="120" y="394" class="f" fill="#CBD5E1" font-size="11.5">AI 生成简短对外回复（内部诊断与代码证据隔离不外泄），命中敏感词/超长/有新消息</text>
+  <text x="120" y="411" class="f" fill="#FCD34D" font-size="11.5">自动拦截二次确认；对方回复「好了/解决了」定时批量复核自动收尾</text>
+
+  <line x1="328" y1="422" x2="328" y2="442" stroke="#FBBF24" stroke-width="2" marker-end="url(#arrY)"/>
+
+  <rect x="70" y="444" width="516" height="72" rx="10" fill="#1A192D" stroke="#3B3563"/>
+  <rect x="84" y="456" width="24" height="24" rx="12" fill="#8B5CF6"/>
+  <text x="96" y="472" text-anchor="middle" class="m" fill="#FFFFFF" font-size="12" font-weight="700">4</text>
+  <text x="120" y="468" class="f" fill="#C4B5FD" font-size="13.5" font-weight="700">一键沉淀为工时任务清单 &amp; 排查结论导出</text>
+  <text x="120" y="488" class="f" fill="#CBD5E1" font-size="11.5">排查结论可一键并入当日任务清单，按工作日报口径去对话化生成，支持行内编辑、</text>
+  <text x="120" y="505" class="f" fill="#C4B5FD" font-size="11.5">自定义每日条数、单日重生成，导出 Excel / CSV / Markdown</text>
+
+  <rect x="70" y="528" width="516" height="38" rx="8" fill="#0F1623" stroke="#24314A"/>
+  <text x="86" y="551" class="f" fill="#94A3B8" font-size="11.5">离线兜底保护：即便主备模型全不可用，先结合上下文生成可读兜底卡，恢复后自动分批精炼</text>
+
+  <!-- RIGHT HALF: Dual-LLM Failover -->
+  <rect x="632" y="102" width="520" height="482" rx="16" fill="#131B2B" stroke="#293A57"/>
+  <text x="654" y="134" class="f" fill="#C4B5FD" font-size="16" font-weight="700">二、主备大模型高可用自动故障转移</text>
+  <text x="654" y="156" class="f" fill="#94A3B8" font-size="12">解决在家/出差断 VPN 时公司内网模型不通导致所有 AI 停摆的问题</text>
+
+  <!-- Caller Box -->
+  <rect x="654" y="174" width="476" height="52" rx="10" fill="#192338" stroke="#31476B"/>
+  <text x="892" y="196" text-anchor="middle" class="f" fill="#F8FAFC" font-size="13" font-weight="700">统一 LLM 调用入口（DeepSeekLlm.complete）</text>
+  <text x="892" y="215" text-anchor="middle" class="f" fill="#94A3B8" font-size="11">聊天分流 · 降级精炼 · OA 研判 · 解决复核 · 排查草稿 · 任务清单 全部自动生效</text>
+
+  <!-- Arrow down to Primary -->
+  <line x1="780" y1="226" x2="780" y2="262" stroke="#60A5FA" stroke-width="2" marker-end="url(#arrB)"/>
+
+  <!-- Primary Model Card -->
+  <rect x="654" y="266" width="224" height="148" rx="12" fill="#172236" stroke="#3B82F6"/>
+  <rect x="668" y="280" width="60" height="20" rx="10" fill="#1D4ED8" opacity="0.35"/>
+  <text x="698" y="294" text-anchor="middle" class="f" fill="#93C5FD" font-size="10.5" font-weight="700">主模型</text>
+  <text x="668" y="320" class="f" fill="#F8FAFC" font-size="14" font-weight="700">例如：公司内网网关</text>
+  <text x="668" y="340" class="m" fill="#93C5FD" font-size="11">http://192.168.x.x</text>
+  <text x="668" y="360" class="f" fill="#CBD5E1" font-size="11.5">• 优先使用，零公网费用</text>
+  <text x="668" y="378" class="f" fill="#CBD5E1" font-size="11.5">• safeStorage 加密存主 Key</text>
+  <text x="668" y="396" class="f" fill="#4ADE80" font-size="11.5">• 独立「拉取模型 / 测试连通」</text>
+
+  <!-- Failover arrow Primary -> Fallback -->
+  <line x1="878" y1="322" x2="906" y2="322" stroke="#F87171" stroke-width="2" marker-end="url(#arrR)"/>
+  <text x="892" y="312" text-anchor="middle" class="f" fill="#FCA5A5" font-size="10" font-weight="700">不通/报错</text>
+
+  <!-- Recovery arrow Fallback -> Primary -->
+  <line x1="906" y1="366" x2="878" y2="366" stroke="#4ADE80" stroke-width="2" marker-end="url(#arrG)"/>
+  <text x="892" y="384" text-anchor="middle" class="f" fill="#86EFAC" font-size="10">2min 探测</text>
+
+  <!-- Fallback Model Card -->
+  <rect x="910" y="266" width="220" height="148" rx="12" fill="#1F1A2E" stroke="#8B5CF6"/>
+  <rect x="924" y="280" width="66" height="20" rx="10" fill="#6D28D9" opacity="0.4"/>
+  <text x="957" y="294" text-anchor="middle" class="f" fill="#DDD6FE" font-size="10.5" font-weight="700">备选模型</text>
+  <text x="924" y="320" class="f" fill="#F8FAFC" font-size="14" font-weight="700">例如：公网官方 API</text>
+  <text x="924" y="340" class="m" fill="#C4B5FD" font-size="11">https://api.deepseek.com</text>
+  <text x="924" y="360" class="f" fill="#CBD5E1" font-size="11.5">• 兼容任意 OpenAI 接口</text>
+  <text x="924" y="378" class="f" fill="#CBD5E1" font-size="11.5">• 独立加密存储备选 Key</text>
+  <text x="924" y="396" class="f" fill="#C4B5FD" font-size="11.5">• 独立「拉取模型 / 测试连通」</text>
+
+  <!-- Circuit Breaker Details -->
+  <rect x="654" y="432" width="476" height="134" rx="12" fill="#111827" stroke="#28354E"/>
+  <text x="672" y="458" class="f" fill="#FBBF24" font-size="13.5" font-weight="700">智能熔断与无感恢复机制</text>
+  <text x="672" y="482" class="f" fill="#CBD5E1" font-size="12">1. 即时接管：主模型返回 fetch failed / 超时 / 5xx / 限流时，当次请求立即切备选重试</text>
+  <text x="672" y="504" class="f" fill="#CBD5E1" font-size="12">2. 2 分钟快速熔断：网络不通期间后续调用直连备选，不再每次白等 20s TCP 超时</text>
+  <text x="672" y="526" class="f" fill="#CBD5E1" font-size="12">3. 自动切回：冷却到期自动重试主模型；连上内网 VPN 后即刻无感切回内网主模型</text>
+  <text x="672" y="548" class="f" fill="#94A3B8" font-size="11.5">4. 诚实探测：设置页手动「测试连通」严格只测所选目标，并在接管期间展示状态徽标</text>
+</svg>

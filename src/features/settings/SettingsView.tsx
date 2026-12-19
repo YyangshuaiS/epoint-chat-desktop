@@ -23,13 +23,37 @@ interface MemberBinding {
   aliases: string[];
 }
 
+interface KeyStatusInfo {
+  configured: boolean;
+  source: string;
+  masked: string;
+  encryptionAvailable: boolean;
+}
+
+interface LlmStatusInfo extends KeyStatusInfo {
+  fallback?: KeyStatusInfo;
+  failover?: {
+    enabled: boolean;
+    ready: boolean;
+    activeRoute: 'primary' | 'fallback';
+    primaryCooldownUntil: number;
+    primaryLastError: string;
+    fallbackBaseUrl: string;
+    fallbackModel: string;
+  };
+}
+
 export function SettingsView() {
   const { notify, refreshStatus } = useAppStore();
   const [apiKeyInput, setApiKeyInput] = useState('');
-  const [keyStatus, setKeyStatus] = useState<{ configured: boolean; source: string; masked: string; encryptionAvailable: boolean } | null>(null);
+  const [fallbackKeyInput, setFallbackKeyInput] = useState('');
+  const [keyStatus, setKeyStatus] = useState<LlmStatusInfo | null>(null);
   const [probing, setProbing] = useState(false);
+  const [probingFallback, setProbingFallback] = useState(false);
   const [fetchingModels, setFetchingModels] = useState(false);
+  const [fetchingFallbackModels, setFetchingFallbackModels] = useState(false);
   const [remoteModels, setRemoteModels] = useState<string[]>([]);
+  const [fallbackRemoteModels, setFallbackRemoteModels] = useState<string[]>([]);
   const [patchInfo, setPatchInfo] = useState<any>(null);
   const [patchError, setPatchError] = useState('');
   const [patchBusy, setPatchBusy] = useState('');
@@ -97,6 +121,101 @@ export function SettingsView() {
     const cfgRes = await invoke<any>('updateConfig', { values: modelPatch });
     if (cfgRes?.ok === false) {
       throw new Error(cfgRes.error || '模型配置保存失败');
+    }
+  };
+
+  const syncFallbackModelConfig = async (overrideEnabled?: boolean) => {
+    const fallbackPatch = {
+      llmFallbackEnabled: overrideEnabled !== undefined ? overrideEnabled : Boolean(values.llmFallbackEnabled),
+      llmFallbackBaseUrl: String(values.llmFallbackBaseUrl || '').trim(),
+      llmFallbackModel: String(values.llmFallbackModel || '').trim(),
+      llmFallbackReasoningEffort: values.llmFallbackReasoningEffort || 'low'
+    };
+    const cfgRes = await invoke<any>('updateConfig', { values: fallbackPatch });
+    if (cfgRes?.ok === false) {
+      throw new Error(cfgRes.error || '备选模型配置保存失败');
+    }
+  };
+
+  const handleSaveFallbackKey = async () => {
+    try {
+      await syncFallbackModelConfig();
+      const res = await invoke<LlmStatusInfo>('llm.saveApiKey', {
+        apiKey: fallbackKeyInput,
+        target: 'fallback'
+      });
+      setKeyStatus(res);
+      setFallbackKeyInput('');
+      await refreshStatus();
+      notify('success', '备选模型 API Key 与接口配置已保存');
+    } catch (e) {
+      notify('error', e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleProbeFallback = async () => {
+    setProbingFallback(true);
+    try {
+      await syncFallbackModelConfig();
+      if (fallbackKeyInput.trim()) {
+        const saved = await invoke<LlmStatusInfo>('llm.saveApiKey', {
+          apiKey: fallbackKeyInput.trim(),
+          target: 'fallback'
+        });
+        setKeyStatus(saved);
+        setFallbackKeyInput('');
+      }
+      await refreshStatus();
+      const res = await invoke<any>('llm.probe', {
+        baseUrl: String(values.llmFallbackBaseUrl || '').trim(),
+        model: String(values.llmFallbackModel || '').trim(),
+        target: 'fallback'
+      });
+      if (res?.ok) {
+        notify('success', `备选模型连通正常（${res.latencyMs}ms · ${res.selection?.model || ''}）：${res.reply}`);
+      } else {
+        notify('warning', res?.error || '备选模型探测未通过');
+      }
+    } catch (e) {
+      notify('error', e instanceof Error ? e.message : String(e));
+    } finally {
+      setProbingFallback(false);
+    }
+  };
+
+  const handleFetchFallbackModels = async () => {
+    setFetchingFallbackModels(true);
+    try {
+      await syncFallbackModelConfig();
+      if (fallbackKeyInput.trim()) {
+        const saved = await invoke<LlmStatusInfo>('llm.saveApiKey', {
+          apiKey: fallbackKeyInput.trim(),
+          target: 'fallback'
+        });
+        setKeyStatus(saved);
+        setFallbackKeyInput('');
+        await refreshStatus();
+      }
+      const res = await invoke<{ models: string[]; endpoint: string }>('llm.listModels', {
+        baseUrl: String(values.llmFallbackBaseUrl || '').trim(),
+        target: 'fallback'
+      });
+      const list = res?.models || [];
+      setFallbackRemoteModels(list);
+      if (!list.length) {
+        notify('warning', '备选网关返回了空的模型列表');
+        return;
+      }
+      if (!list.includes(values.llmFallbackModel)) {
+        setValues((v) => ({ ...v, llmFallbackModel: list[0] }));
+        notify('success', `备选网关拉取到 ${list.length} 个模型，已自动填入 ${list[0]}`);
+      } else {
+        notify('success', `备选网关拉取到 ${list.length} 个可用模型`);
+      }
+    } catch (e) {
+      notify('error', e instanceof Error ? e.message : String(e));
+    } finally {
+      setFetchingFallbackModels(false);
     }
   };
 
@@ -423,6 +542,202 @@ export function SettingsView() {
               style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
             />
           </div>
+        </div>
+
+        {/* 备选模型配置（主模型不通时自动故障转移） */}
+        <div className="pt-3 border-t space-y-3" style={{ borderColor: 'var(--border-subtle)' }}>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <span className="font-medium text-[13px]">备选模型（主模型不通时自动切换）</span>
+              {keyStatus?.failover?.activeRoute === 'fallback' ? (
+                <span
+                  className="text-[11px] px-2 py-0.5 rounded-full"
+                  style={{ backgroundColor: 'var(--warning-soft)', color: 'var(--warning)' }}
+                >
+                  当前由备选模型接管
+                </span>
+              ) : null}
+            </div>
+            <div className="flex items-center gap-3">
+              {values.llmFallbackEnabled ? (
+                keyStatus?.fallback?.configured &&
+                String(values.llmFallbackBaseUrl || '').trim() &&
+                String(values.llmFallbackModel || '').trim() ? (
+                  <span
+                    className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full"
+                    style={{ backgroundColor: 'var(--success-soft)', color: 'var(--success)' }}
+                  >
+                    <CheckCircle2 className="w-3 h-3" /> 已就绪 ({keyStatus.fallback.masked})
+                  </span>
+                ) : (
+                  <span
+                    className="text-[11px] px-2 py-0.5 rounded-full"
+                    style={{ backgroundColor: 'var(--warning-soft)', color: 'var(--warning)' }}
+                  >
+                    已启用 · 待补全地址/模型/Key
+                  </span>
+                )
+              ) : (
+                <span
+                  className="text-[11px] px-2 py-0.5 rounded-full"
+                  style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
+                >
+                  未启用
+                </span>
+              )}
+              <label className="flex items-center gap-1.5 text-[12px] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={Boolean(values.llmFallbackEnabled)}
+                  onChange={async (e) => {
+                    const checked = e.target.checked;
+                    setValues((v) => ({ ...v, llmFallbackEnabled: checked }));
+                    try {
+                      await syncFallbackModelConfig(checked);
+                      const ks = await invoke<LlmStatusInfo>('llm.getStatus');
+                      setKeyStatus(ks);
+                      await refreshStatus();
+                    } catch (err) {
+                      notify('error', err instanceof Error ? err.message : String(err));
+                    }
+                  }}
+                />
+                <span>启用自动故障转移</span>
+              </label>
+            </div>
+          </div>
+
+          <div className="flex gap-2">
+            <input
+              type="password"
+              value={fallbackKeyInput}
+              onChange={(e) => setFallbackKeyInput(e.target.value)}
+              placeholder={
+                keyStatus?.fallback?.configured
+                  ? `已加密保存（${keyStatus.fallback.masked}），输入新 Key 可覆盖`
+                  : '输入备选模型 API Key（sk-...，将通过系统 safeStorage 加密存储在本地）'
+              }
+              className="flex-1 h-8 px-3 rounded-md border text-[12px] outline-none"
+              style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+            />
+            <button
+              type="button"
+              onClick={handleSaveFallbackKey}
+              className="px-3 h-8 rounded-md text-[12px] font-medium text-white cursor-pointer whitespace-nowrap shrink-0"
+              style={{ backgroundColor: 'var(--brand)' }}
+            >
+              保存备选 Key
+            </button>
+            <button
+              type="button"
+              onClick={handleProbeFallback}
+              disabled={probingFallback}
+              className="flex items-center gap-1 px-3 h-8 rounded-md text-[12px] border hover:bg-[var(--bg-hover)] cursor-pointer whitespace-nowrap shrink-0"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              <Play className="w-3 h-3" /> {probingFallback ? '测试中…' : '测试备选连通'}
+            </button>
+            {keyStatus?.fallback?.source === 'storage' ? (
+              <button
+                type="button"
+                onClick={async () => {
+                  const next = await invoke<LlmStatusInfo>('llm.clearApiKey', { target: 'fallback' });
+                  setKeyStatus(next);
+                  await refreshStatus();
+                  notify('info', '已清除本地加密保存的备选模型 API Key');
+                }}
+                className="px-2.5 h-8 rounded-md text-[12px] border hover:bg-[var(--danger-soft)] text-[var(--danger)] cursor-pointer whitespace-nowrap shrink-0"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                清除
+              </button>
+            ) : null}
+          </div>
+
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>
+                备选模型名称
+              </label>
+              <div className="flex gap-1.5">
+                <input
+                  list="epcp-fallback-model-presets"
+                  value={values.llmFallbackModel || ''}
+                  onChange={(e) => setValues((v) => ({ ...v, llmFallbackModel: e.target.value }))}
+                  placeholder="例如 deepseek-chat"
+                  className="flex-1 min-w-0 h-8 px-2.5 rounded-md border text-[12px]"
+                  style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                />
+                <button
+                  type="button"
+                  onClick={handleFetchFallbackModels}
+                  disabled={fetchingFallbackModels}
+                  title="从备选 API 地址拉取可用模型列表"
+                  className="flex items-center gap-1 px-2.5 h-8 rounded-md text-[12px] border hover:bg-[var(--bg-hover)] disabled:opacity-50 shrink-0 cursor-pointer"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  <RefreshCw className={`w-3 h-3 ${fetchingFallbackModels ? 'animate-spin' : ''}`} />
+                  <span>{fetchingFallbackModels ? '拉取中' : '拉取'}</span>
+                </button>
+              </div>
+              <datalist id="epcp-fallback-model-presets">
+                {(fallbackRemoteModels.length ? fallbackRemoteModels : ['deepseek-chat', 'deepseek-reasoner']).map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+              {fallbackRemoteModels.length ? (
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {fallbackRemoteModels.slice(0, 8).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setValues((v) => ({ ...v, llmFallbackModel: m }))}
+                      className="px-1.5 py-0.5 rounded text-[10px] border cursor-pointer"
+                      style={{
+                        backgroundColor: values.llmFallbackModel === m ? 'var(--brand-soft)' : 'var(--bg-elevated)',
+                        borderColor: values.llmFallbackModel === m ? 'var(--brand)' : 'var(--border-subtle)',
+                        color: values.llmFallbackModel === m ? 'var(--brand)' : 'var(--text-secondary)'
+                      }}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+            <div>
+              <label className="block text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>
+                备选推理档位
+              </label>
+              <select
+                value={values.llmFallbackReasoningEffort || 'low'}
+                onChange={(e) => setValues((v) => ({ ...v, llmFallbackReasoningEffort: e.target.value }))}
+                className="w-full h-8 px-2 rounded-md border text-[12px]"
+                style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+              >
+                <option value="none">none</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>
+                备选 API 地址
+              </label>
+              <input
+                value={values.llmFallbackBaseUrl || ''}
+                onChange={(e) => setValues((v) => ({ ...v, llmFallbackBaseUrl: e.target.value }))}
+                placeholder="例如 https://api.deepseek.com"
+                className="w-full h-8 px-2.5 rounded-md border text-[12px]"
+                style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+              />
+            </div>
+          </div>
+
+          <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            当主模型（如公司内网模型）连接失败、超时或返回异常时自动改用备选模型；网络不通时 2 分钟内直连备选模型避免重复超时，之后自动探测主模型恢复。
+          </p>
         </div>
       </section>
 
