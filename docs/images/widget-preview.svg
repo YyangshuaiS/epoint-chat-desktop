@@ -1,0 +1,263 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" width="1200" height="720">
+  <defs>
+    <linearGradient id="canvasBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0D1117"/>
+      <stop offset="100%" stop-color="#151C2C"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+  <style>
+    .f { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif; }
+    .m { font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace; }
+  </style>
+
+  <rect width="1200" height="720" rx="20" fill="url(#canvasBg)"/>
+  <rect x="0.5" y="0.5" width="1199" height="719" rx="20" fill="none" stroke="#263147"/>
+
+  <!-- Title -->
+  <text x="48" y="50" class="f" fill="#F8FAFC" font-size="24" font-weight="700">独立桌面待办浮窗小工具（双标签 · 分级折叠 · 浅/深双主题）</text>
+  <text x="48" y="74" class="f" fill="#94A3B8" font-size="13">关闭主窗口到托盘时仍可常驻桌面 · 支持「置顶悬浮 / 贴边自动隐藏 / 常规贴层」三种模式及多屏竖屏自适应</text>
+
+  <!-- LEFT WIDGET: Light Theme (Warm Paper) - OA Tab -->
+  <g filter="url(#cardShadow)">
+    <rect x="48" y="100" width="380" height="584" rx="18" fill="#F5F3EE" stroke="#DCD7CC" stroke-width="1.5"/>
+  </g>
+  <!-- Header -->
+  <rect x="49" y="101" width="378" height="44" rx="17" fill="#EFECE4"/>
+  <circle cx="72" cy="123" r="4.5" fill="#16A34A"/>
+  <text x="84" y="128" class="f" fill="#1C1917" font-size="13.5" font-weight="700">OA 待办小工具</text>
+  <!-- Mode Switcher Pill -->
+  <rect x="242" y="111" width="84" height="24" rx="6" fill="#E6E2D8" stroke="#D4CFC2"/>
+  <text x="256" y="127" class="f" fill="#78716C" font-size="10.5">顶</text>
+  <rect x="270" y="113" width="28" height="20" rx="5" fill="#FFFFFF"/>
+  <text x="284" y="127" text-anchor="middle" class="f" fill="#1C1917" font-size="10.5" font-weight="700">贴边</text>
+  <text x="311" y="127" text-anchor="middle" class="f" fill="#78716C" font-size="10.5">桌</text>
+  <text x="346" y="127" class="f" fill="#78716C" font-size="12">☾</text>
+  <text x="372" y="127" class="f" fill="#78716C" font-size="12">↗</text>
+  <text x="398" y="127" class="f" fill="#78716C" font-size="13">×</text>
+  <line x1="49" y1="145" x2="427" y2="145" stroke="#E4DFD4"/>
+
+  <!-- Segmented Tabs -->
+  <rect x="62" y="154" width="352" height="32" rx="9" fill="#EAE6DC"/>
+  <rect x="65" y="157" width="172" height="26" rx="7" fill="#FFFFFF"/>
+  <text x="128" y="174" class="f" fill="#1C1917" font-size="12.5" font-weight="700">OA</text>
+  <rect x="154" y="161" width="44" height="18" rx="9" fill="#FEE2E2" stroke="#FCA5A5"/>
+  <text x="176" y="174" text-anchor="middle" class="m" fill="#DC2626" font-size="10.5" font-weight="700">2/19</text>
+  <text x="292" y="174" class="f" fill="#57534E" font-size="12.5" font-weight="600">消息事项</text>
+  <rect x="352" y="161" width="26" height="18" rx="9" fill="#E7E5E4"/>
+  <text x="365" y="174" text-anchor="middle" class="m" fill="#57534E" font-size="10.5">12</text>
+
+  <!-- Priority Quick Pagination Bar -->
+  <rect x="62" y="193" width="54" height="22" rx="6" fill="#E7E3D8"/>
+  <text x="89" y="208" text-anchor="middle" class="f" fill="#1C1917" font-size="11" font-weight="600">全部 19</text>
+  <circle cx="128" cy="204" r="3" fill="#DC2626"/>
+  <text x="136" y="208" class="f" fill="#57534E" font-size="11">P0 2</text>
+  <circle cx="176" cy="204" r="3" fill="#D97706"/>
+  <text x="184" y="208" class="f" fill="#57534E" font-size="11">P1 11</text>
+  <circle cx="228" cy="204" r="3" fill="#2563EB"/>
+  <text x="236" y="208" class="f" fill="#57534E" font-size="11">P2 6</text>
+  <text x="386" y="208" text-anchor="middle" class="f" fill="#78716C" font-size="11">全部收起</text>
+  <line x1="49" y1="223" x2="427" y2="223" stroke="#E4DFD4"/>
+
+  <!-- P0 Expanded Section -->
+  <text x="64" y="242" class="f" fill="#78716C" font-size="11">⌄</text>
+  <circle cx="78" cy="238" r="3.5" fill="#DC2626"/>
+  <text x="88" y="242" class="f" fill="#DC2626" font-size="12" font-weight="700">P0 紧急必办</text>
+  <text x="166" y="242" class="m" fill="#78716C" font-size="11">2</text>
+  <text x="404" y="242" text-anchor="end" class="f" fill="#78716C" font-size="10.5">收起</text>
+
+  <!-- P0 Card 1 -->
+  <rect x="62" y="250" width="352" height="126" rx="12" fill="#FFFBF8" stroke="#FCA5A5" stroke-width="1.2"/>
+  <rect x="74" y="261" width="28" height="18" rx="9" fill="#FEE2E2"/>
+  <text x="88" y="274" text-anchor="middle" class="m" fill="#DC2626" font-size="10" font-weight="700">P0</text>
+  <rect x="108" y="261" width="54" height="18" rx="4" fill="#F3F0E8"/>
+  <text x="135" y="274" text-anchor="middle" class="f" fill="#57534E" font-size="10">邮件反馈</text>
+  <rect x="168" y="261" width="40" height="18" rx="9" fill="#FEE2E2"/>
+  <text x="188" y="274" text-anchor="middle" class="f" fill="#DC2626" font-size="10" font-weight="700">@我</text>
+  <rect x="330" y="261" width="72" height="18" rx="9" fill="#FEF3C7" stroke="#FCD34D"/>
+  <text x="366" y="274" text-anchor="middle" class="m" fill="#B45309" font-size="10" font-weight="600">剩 2h30m</text>
+  <text x="74" y="298" class="f" fill="#1C1917" font-size="13" font-weight="700">示范项目交易接口紧急安全整改确认</text>
+  <text x="74" y="316" class="f" fill="#78716C" font-size="11">安全评审组 · 14:20</text>
+  <rect x="296" y="303" width="106" height="18" rx="9" fill="#FEF3C7"/>
+  <text x="349" y="316" text-anchor="middle" class="f" fill="#B45309" font-size="10" font-weight="600">邮件已读·持续追踪</text>
+  <text x="74" y="336" class="f" fill="#57534E" font-size="11.5">最新反馈 @我 请于今日 18:00 前核查接口鉴权并返回验证截图。</text>
+  <line x1="74" y1="346" x2="402" y2="346" stroke="#EEEAE0"/>
+  <rect x="74" y="352" width="76" height="19" rx="5" fill="#FFFFFF" stroke="#D6D1C4"/>
+  <text x="112" y="365" text-anchor="middle" class="f" fill="#1C1917" font-size="10.5">打开原 OA</text>
+  <rect x="274" y="352" width="42" height="19" rx="5" fill="#FFFFFF" stroke="#D6D1C4"/>
+  <text x="295" y="365" text-anchor="middle" class="m" fill="#1C1917" font-size="10.5">P0 ⌄</text>
+  <text x="344" y="365" text-anchor="middle" class="f" fill="#16A34A" font-size="11" font-weight="600">✓ 完成</text>
+  <text x="386" y="365" text-anchor="middle" class="f" fill="#78716C" font-size="11">忽略</text>
+
+  <!-- P1 Collapsed Bar (Demonstrating Collapse!) -->
+  <rect x="62" y="388" width="352" height="32" rx="9" fill="#FFFFFF" stroke="#E0DBD0"/>
+  <text x="74" y="408" class="f" fill="#78716C" font-size="11">›</text>
+  <circle cx="88" cy="404" r="3.5" fill="#D97706"/>
+  <text x="98" y="408" class="f" fill="#B45309" font-size="12" font-weight="700">P1 重要关注</text>
+  <text x="176" y="408" class="m" fill="#78716C" font-size="11">11</text>
+  <rect x="200" y="395" width="118" height="18" rx="9" fill="#FEF3C7"/>
+  <text x="259" y="408" text-anchor="middle" class="f" fill="#B45309" font-size="10">已收起 · 省去翻屏</text>
+  <text x="400" y="408" text-anchor="end" class="f" fill="#78716C" font-size="10.5">展开</text>
+
+  <!-- P2 Expanded Section -->
+  <text x="64" y="440" class="f" fill="#78716C" font-size="11">⌄</text>
+  <circle cx="78" cy="436" r="3.5" fill="#2563EB"/>
+  <text x="88" y="440" class="f" fill="#2563EB" font-size="12" font-weight="700">P2 一般提醒</text>
+  <text x="166" y="440" class="m" fill="#78716C" font-size="11">6</text>
+  <text x="404" y="440" text-anchor="end" class="f" fill="#78716C" font-size="10.5">收起</text>
+
+  <!-- P2 Card (with Merged Badge) -->
+  <rect x="62" y="448" width="352" height="114" rx="12" fill="#FFFFFF" stroke="#E4DFD4"/>
+  <rect x="74" y="459" width="28" height="18" rx="9" fill="#DBEAFE"/>
+  <text x="88" y="472" text-anchor="middle" class="m" fill="#2563EB" font-size="10" font-weight="700">P2</text>
+  <rect x="108" y="459" width="54" height="18" rx="4" fill="#F3F0E8"/>
+  <text x="135" y="472" text-anchor="middle" class="f" fill="#57534E" font-size="10">运维监控</text>
+  <rect x="168" y="459" width="94" height="18" rx="9" fill="#DBEAFE"/>
+  <text x="215" y="472" text-anchor="middle" class="m" fill="#1D4ED8" font-size="10" font-weight="600">已合并 4 条 · 明细</text>
+  <text x="74" y="496" class="f" fill="#1C1917" font-size="13" font-weight="700">【运维监控】节点内存使用率持续预警</text>
+  <text x="74" y="514" class="f" fill="#78716C" font-size="11">监控系统 · 昨天 20:15 · 4 封正文指纹完全一致</text>
+  <text x="74" y="534" class="f" fill="#57534E" font-size="11.5">示范系统节点 10.0.0.21 内存持续 98%，点击进入二级明细可整组完成。</text>
+  <line x1="74" y1="544" x2="402" y2="544" stroke="#EEEAE0"/>
+  <text x="74" y="556" class="f" fill="#2563EB" font-size="10.5">点击标题下钻完整正文与历史记录 →</text>
+
+  <!-- Bottom Collapsible Drawers + Footer -->
+  <rect x="62" y="574" width="170" height="28" rx="8" fill="#EAE6DC"/>
+  <text x="147" y="592" text-anchor="middle" class="f" fill="#15803D" font-size="11" font-weight="600">⚡ 已自动办理 24</text>
+  <rect x="244" y="574" width="170" height="28" rx="8" fill="#EAE6DC"/>
+  <text x="329" y="592" text-anchor="middle" class="f" fill="#57534E" font-size="11" font-weight="600">已自动过滤 18（可捞回）</text>
+  <line x1="49" y1="646" x2="427" y2="646" stroke="#E4DFD4"/>
+  <text x="64" y="668" class="f" fill="#78716C" font-size="11">浅色主题 · Warm Paper · 过滤项支持「捞回并记住」</text>
+
+  <!-- MIDDLE WIDGET: Dark Theme (Machined Slate) - 消息事项 Tab -->
+  <g filter="url(#cardShadow)">
+    <rect x="454" y="100" width="380" height="584" rx="18" fill="#13161C" stroke="#2B3240" stroke-width="1.5"/>
+  </g>
+  <rect x="455" y="101" width="378" height="44" rx="17" fill="#181C24"/>
+  <circle cx="478" cy="123" r="4.5" fill="#22C55E"/>
+  <text x="490" y="128" class="f" fill="#F1F5F9" font-size="13.5" font-weight="700">OA 待办小工具</text>
+  <rect x="648" y="111" width="84" height="24" rx="6" fill="#222834" stroke="#323B4D"/>
+  <rect x="650" y="113" width="26" height="20" rx="5" fill="#3B82F6"/>
+  <text x="663" y="127" text-anchor="middle" class="f" fill="#FFFFFF" font-size="10.5" font-weight="700">置顶</text>
+  <text x="692" y="127" text-anchor="middle" class="f" fill="#94A3B8" font-size="10.5">贴边</text>
+  <text x="719" y="127" text-anchor="middle" class="f" fill="#94A3B8" font-size="10.5">桌</text>
+  <text x="752" y="127" class="f" fill="#FBBF24" font-size="12">☀</text>
+  <text x="778" y="127" class="f" fill="#94A3B8" font-size="12">↗</text>
+  <text x="804" y="127" class="f" fill="#94A3B8" font-size="13">×</text>
+  <line x1="455" y1="145" x2="833" y2="145" stroke="#252C38"/>
+
+  <!-- Segmented Tabs (Workbench Active) -->
+  <rect x="468" y="154" width="352" height="32" rx="9" fill="#1C212C"/>
+  <text x="534" y="174" class="f" fill="#94A3B8" font-size="12.5" font-weight="600">OA</text>
+  <rect x="560" y="161" width="44" height="18" rx="9" fill="#3B1D24" stroke="#7F1D1D"/>
+  <text x="582" y="174" text-anchor="middle" class="m" fill="#FCA5A5" font-size="10.5">2/19</text>
+  <rect x="645" y="157" width="172" height="26" rx="7" fill="#2A3140"/>
+  <text x="696" y="174" class="f" fill="#F8FAFC" font-size="12.5" font-weight="700">消息事项</text>
+  <rect x="756" y="161" width="38" height="18" rx="9" fill="#3B2B14" stroke="#92400E"/>
+  <text x="775" y="174" text-anchor="middle" class="m" fill="#FCD34D" font-size="10.5" font-weight="700">3/12</text>
+
+  <!-- Section 1: 待我拍板 -->
+  <circle cx="476" cy="208" r="3.5" fill="#F59E0B"/>
+  <text x="486" y="212" class="f" fill="#FBBF24" font-size="12" font-weight="700">待我拍板</text>
+  <text x="546" y="212" class="m" fill="#94A3B8" font-size="11">3</text>
+
+  <!-- Actionable Card -->
+  <rect x="468" y="220" width="352" height="132" rx="12" fill="#182026" stroke="#1E5B43" stroke-width="1.2"/>
+  <rect x="480" y="232" width="56" height="18" rx="9" fill="#143528"/>
+  <text x="508" y="245" text-anchor="middle" class="f" fill="#4ADE80" font-size="10" font-weight="700">结论就绪</text>
+  <rect x="542" y="232" width="60" height="18" rx="4" fill="#222938"/>
+  <text x="572" y="245" text-anchor="middle" class="f" fill="#CBD5E1" font-size="10">示例项目A</text>
+  <text x="808" y="245" text-anchor="end" class="m" fill="#94A3B8" font-size="10.5">12m</text>
+  <text x="480" y="269" class="f" fill="#F8FAFC" font-size="13" font-weight="700">排查测试系统公告发布模块打不开</text>
+  <text x="480" y="289" class="f" fill="#94A3B8" font-size="11.5">Claude Code 已定位权限拦截器异常，并生成短回复草稿待发送。</text>
+  <text x="480" y="309" class="f" fill="#64748B" font-size="11">👥 示例项目升级保障群 · 4条</text>
+  <line x1="480" y1="319" x2="808" y2="319" stroke="#25303B"/>
+  <rect x="480" y="325" width="76" height="20" rx="5" fill="#1E2633" stroke="#334155"/>
+  <text x="518" y="339" text-anchor="middle" class="f" fill="#E2E8F0" font-size="10.5">↗ 打开工单</text>
+  <text x="748" y="339" text-anchor="middle" class="f" fill="#4ADE80" font-size="11" font-weight="600">✓ 完成</text>
+  <text x="792" y="339" text-anchor="middle" class="f" fill="#94A3B8" font-size="11">忽略</text>
+
+  <!-- Section 2: 其他待办 -->
+  <circle cx="476" cy="374" r="3.5" fill="#94A3B8"/>
+  <text x="486" y="378" class="f" fill="#CBD5E1" font-size="12" font-weight="700">其他待办</text>
+  <text x="546" y="378" class="m" fill="#94A3B8" font-size="11">9</text>
+
+  <!-- Todo Card 2 (High priority bug) -->
+  <rect x="468" y="388" width="352" height="122" rx="12" fill="#181D26" stroke="#2B3344"/>
+  <rect x="480" y="399" width="46" height="18" rx="9" fill="#3B1D24"/>
+  <text x="503" y="412" text-anchor="middle" class="f" fill="#FCA5A5" font-size="10" font-weight="700">高优先</text>
+  <rect x="532" y="399" width="60" height="18" rx="4" fill="#222938"/>
+  <text x="562" y="412" text-anchor="middle" class="f" fill="#CBD5E1" font-size="10">示例项目B</text>
+  <text x="808" y="412" text-anchor="end" class="m" fill="#94A3B8" font-size="10.5">1h</text>
+  <text x="480" y="436" class="f" fill="#F8FAFC" font-size="13" font-weight="700">核实场地预约未推送外部接口</text>
+  <text x="480" y="456" class="f" fill="#94A3B8" font-size="11.5">自动结合前后消息补全「这个看下」真实诉求，不再显示纯 @我。</text>
+  <text x="480" y="476" class="f" fill="#64748B" font-size="11">👤 同事甲 · 2条</text>
+  <line x1="480" y1="484" x2="808" y2="484" stroke="#252D3B"/>
+  <rect x="480" y="489" width="76" height="17" rx="4" fill="#1E2633" stroke="#334155"/>
+  <text x="518" y="501" text-anchor="middle" class="f" fill="#E2E8F0" font-size="10">↗ 打开工单</text>
+  <text x="748" y="501" text-anchor="middle" class="f" fill="#4ADE80" font-size="10.5">✓ 完成</text>
+  <text x="792" y="501" text-anchor="middle" class="f" fill="#94A3B8" font-size="10.5">忽略</text>
+
+  <!-- Todo Card 3 -->
+  <rect x="468" y="520" width="352" height="112" rx="12" fill="#181D26" stroke="#2B3344"/>
+  <rect x="480" y="531" width="38" height="18" rx="9" fill="#222938"/>
+  <text x="499" y="544" text-anchor="middle" class="f" fill="#CBD5E1" font-size="10">需求</text>
+  <rect x="524" y="531" width="60" height="18" rx="4" fill="#222938"/>
+  <text x="554" y="544" text-anchor="middle" class="f" fill="#CBD5E1" font-size="10">示例项目A</text>
+  <text x="808" y="544" text-anchor="end" class="m" fill="#94A3B8" font-size="10.5">3h</text>
+  <text x="480" y="568" class="f" fill="#F8FAFC" font-size="13" font-weight="700">修改招标文件提前公示发布时间</text>
+  <text x="480" y="588" class="f" fill="#94A3B8" font-size="11.5">同事乙请协助修改测试系统发布时间，已附项目编号与截图。</text>
+  <text x="480" y="612" class="f" fill="#64748B" font-size="11">👤 同事乙 · 中文分类与项目名清晰可读</text>
+
+  <line x1="455" y1="646" x2="833" y2="646" stroke="#252C38"/>
+  <text x="470" y="668" class="f" fill="#94A3B8" font-size="11">深色主题 · Machined Slate · 点「打开工单」直达主工作台</text>
+
+  <!-- RIGHT COLUMN: Multi-screen Dock & 5-State Tray Highlights -->
+  <rect x="862" y="100" width="290" height="310" rx="16" fill="#151C2B" stroke="#28354E"/>
+  <text x="882" y="130" class="f" fill="#F8FAFC" font-size="15" font-weight="700">贴边自动隐藏 &amp; 多屏自适应</text>
+  <text x="882" y="152" class="f" fill="#94A3B8" font-size="11.5">横屏主屏 + 竖屏副屏（含负坐标）全兼容</text>
+
+  <!-- Mini Dual-Monitor Diagram -->
+  <rect x="882" y="168" width="144" height="86" rx="8" fill="#0F1522" stroke="#334155"/>
+  <text x="954" y="216" text-anchor="middle" class="f" fill="#64748B" font-size="11">主屏（横屏）</text>
+  <rect x="1034" y="168" width="98" height="148" rx="8" fill="#0F1522" stroke="#3B82F6"/>
+  <text x="1083" y="206" text-anchor="middle" class="f" fill="#93C5FD" font-size="11">竖屏副屏</text>
+  <!-- Docked Widget Slice on right edge of portrait monitor -->
+  <rect x="1104" y="220" width="26" height="58" rx="4" fill="#3B82F6" opacity="0.3" stroke="#60A5FA"/>
+  <line x1="1132" y1="210" x2="1132" y2="292" stroke="#22C55E" stroke-width="3"/>
+  <text x="1083" y="294" text-anchor="middle" class="f" fill="#4ADE80" font-size="10">随光标纵坐标弹出</text>
+
+  <text x="882" y="340" class="f" fill="#CBD5E1" font-size="12">• 移开鼠标 0.45s 自动贴边收起</text>
+  <text x="882" y="360" class="f" fill="#CBD5E1" font-size="12">• 光标触边 0.1s 弹出且不抢当前焦点</text>
+  <text x="882" y="380" class="f" fill="#CBD5E1" font-size="12">• 跨屏拖动松手即吸附，外接屏断开自动回主屏</text>
+  <text x="882" y="400" class="f" fill="#CBD5E1" font-size="12">• Windows 混合 DPI 自动二次校准防偏移</text>
+
+  <!-- 5-State Win11 System Tray -->
+  <rect x="862" y="430" width="290" height="254" rx="16" fill="#151C2B" stroke="#28354E"/>
+  <text x="882" y="460" class="f" fill="#F8FAFC" font-size="15" font-weight="700">Win11 5 态系统托盘图标</text>
+  <text x="882" y="480" class="f" fill="#94A3B8" font-size="11.5">自动适配任务栏浅/深色，一眼感知运行状态</text>
+
+  <circle cx="894" cy="508" r="6" fill="#22C55E"/>
+  <text x="910" y="512" class="f" fill="#E2E8F0" font-size="12" font-weight="600">在线已连接</text>
+  <text x="988" y="512" class="f" fill="#94A3B8" font-size="11">MCP 正常同步中</text>
+
+  <circle cx="894" cy="538" r="6" fill="#3B82F6"/>
+  <text x="910" y="542" class="f" fill="#E2E8F0" font-size="12" font-weight="600">连接检测中</text>
+  <text x="988" y="542" class="f" fill="#94A3B8" font-size="11">启动初始化/重连</text>
+
+  <circle cx="894" cy="568" r="6" fill="#64748B"/>
+  <text x="910" y="572" class="f" fill="#E2E8F0" font-size="12" font-weight="600">客户端离线</text>
+  <text x="988" y="572" class="f" fill="#94A3B8" font-size="11">EpointMsg 未运行</text>
+
+  <circle cx="894" cy="598" r="6" fill="#EF4444"/>
+  <text x="910" y="602" class="f" fill="#FCA5A5" font-size="12" font-weight="600">存在 P0 紧急 OA</text>
+  <text x="1014" y="602" class="f" fill="#94A3B8" font-size="11">红点强提醒</text>
+
+  <circle cx="894" cy="628" r="6" fill="#F59E0B"/>
+  <text x="910" y="632" class="f" fill="#FCD34D" font-size="12" font-weight="600">离线且含 P0</text>
+  <text x="992" y="632" class="f" fill="#94A3B8" font-size="11">提醒有未办紧急项</text>
+
+  <rect x="882" y="646" width="250" height="24" rx="6" fill="#1C2538"/>
+  <text x="1007" y="662" text-anchor="middle" class="f" fill="#93C5FD" font-size="11">右键菜单可一键呼出主窗口 / 浮窗 / 同步</text>
+</svg>

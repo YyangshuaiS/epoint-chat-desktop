@@ -25,19 +25,23 @@ export function registerIpc({
 }) {
   const desktopHandlers: Record<string, (args: Record<string, unknown>) => Promise<unknown> | unknown> = {
     'llm.getStatus': () => runtime.llm.getApiKeyStatus(),
-    'llm.saveApiKey': (args) => runtime.llm.saveApiKey(String(args.apiKey || '')),
-    'llm.clearApiKey': () => runtime.llm.clearApiKey(),
+    'llm.saveApiKey': (args) =>
+      runtime.llm.saveApiKey(String(args.apiKey || ''), args.target === 'fallback' ? 'fallback' : 'primary'),
+    'llm.clearApiKey': (args) =>
+      runtime.llm.clearApiKey(args?.target === 'fallback' ? 'fallback' : 'primary'),
     'llm.probe': (args) =>
       runtime.llm.probe({
         prompt: args.prompt ? String(args.prompt) : undefined,
         baseUrl: args.baseUrl ? String(args.baseUrl) : undefined,
         model: args.model ? String(args.model) : undefined,
-        apiKey: args.apiKey ? String(args.apiKey) : undefined
+        apiKey: args.apiKey ? String(args.apiKey) : undefined,
+        target: args.target === 'fallback' ? 'fallback' : 'primary'
       }),
     'llm.listModels': (args) =>
       runtime.llm.listRemoteModels({
         baseUrl: args.baseUrl ? String(args.baseUrl) : undefined,
-        apiKey: args.apiKey ? String(args.apiKey) : undefined
+        apiKey: args.apiKey ? String(args.apiKey) : undefined,
+        target: args.target === 'fallback' ? 'fallback' : 'primary'
       }),
 
     /** 覆盖 core/routes.js 中的 llmCatalog，返回 DeepSeek 官方模型目录。 */

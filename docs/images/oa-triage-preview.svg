@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" width="1200" height="620">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B0F17"/>
+      <stop offset="100%" stop-color="#141C2B"/>
+    </linearGradient>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#60A5FA"/>
+    </marker>
+    <marker id="arrAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#FBBF24"/>
+    </marker>
+    <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#4ADE80"/>
+    </marker>
+  </defs>
+  <style>
+    .f { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif; }
+    .m { font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace; }
+  </style>
+
+  <rect width="1200" height="620" rx="20" fill="url(#bg)"/>
+  <rect x="0.5" y="0.5" width="1199" height="619" rx="20" fill="none" stroke="#263147"/>
+
+  <text x="48" y="52" class="f" fill="#F8FAFC" font-size="24" font-weight="700">OA 消息智能归纳：逐封邮件深度解析 · 正文指纹校验 · 安全自动办理</text>
+  <text x="48" y="76" class="f" fill="#94A3B8" font-size="13">不止看标题——逐封读取未读邮件完整正文与主送/抄送/反馈 @我，确认内容真重复才折叠，高风险流程硬编码拦截</text>
+
+  <!-- Step 1: Sync & Deep Fetch -->
+  <rect x="48" y="106" width="248" height="236" rx="14" fill="#151E30" stroke="#2A3C5C"/>
+  <rect x="64" y="122" width="60" height="20" rx="10" fill="#1E3A5F"/>
+  <text x="94" y="136" text-anchor="middle" class="f" fill="#60A5FA" font-size="11" font-weight="700">STEP 1</text>
+  <text x="64" y="164" class="f" fill="#F8FAFC" font-size="15.5" font-weight="700">增量轮询 + 逐封深读</text>
+  <text x="64" y="190" class="f" fill="#CBD5E1" font-size="12">• 每 120s 轻量比对各分类未读数</text>
+  <text x="64" y="210" class="f" fill="#CBD5E1" font-size="12">• 15 分钟自动全量补拉防漏项</text>
+  <text x="64" y="230" class="f" fill="#CBD5E1" font-size="12">• 隐藏窗口免登读取邮件详情页</text>
+  <text x="64" y="250" class="f" fill="#CBD5E1" font-size="12">• 即使同标题告警也逐封读正文</text>
+  <text x="64" y="270" class="f" fill="#93C5FD" font-size="12">• 按单轮上限分批抓取并缓存落库</text>
+  <rect x="64" y="288" width="216" height="38" rx="8" fill="#101827" stroke="#23324D"/>
+  <text x="76" y="305" class="f" fill="#94A3B8" font-size="11">精准提取：主送 / 抄送 / 标签 / 附件</text>
+  <text x="76" y="320" class="f" fill="#60A5FA" font-size="11">与反馈区 .atwho-aimed 精确 @我</text>
+
+  <line x1="296" y1="224" x2="342" y2="224" stroke="#60A5FA" stroke-width="2" marker-end="url(#arr)"/>
+
+  <!-- Step 2: Body Fingerprint Dedup -->
+  <rect x="352" y="106" width="290" height="236" rx="14" fill="#171E2E" stroke="#36486B"/>
+  <rect x="368" y="122" width="60" height="20" rx="10" fill="#3B2E14"/>
+  <text x="398" y="136" text-anchor="middle" class="f" fill="#FBBF24" font-size="11" font-weight="700">STEP 2</text>
+  <text x="368" y="164" class="f" fill="#F8FAFC" font-size="15.5" font-weight="700">正文指纹校验（防误折叠）</text>
+  <text x="368" y="186" class="f" fill="#94A3B8" font-size="11.5">剥离日期/时间/浮动百分比，保留项目与节点 IP</text>
+
+  <!-- Mini comparison inside Step 2 -->
+  <rect x="368" y="198" width="258" height="58" rx="8" fill="#12261E" stroke="#1E563E"/>
+  <text x="380" y="216" class="f" fill="#4ADE80" font-size="11.5" font-weight="700">✓ 正文指纹相同 → 折叠为 1 张卡片</text>
+  <text x="380" y="233" class="f" fill="#CBD5E1" font-size="11">10.0.0.21 内存 98% (16:15) + 99% (20:15)</text>
+  <text x="380" y="248" class="m" fill="#86EFAC" font-size="10">template_key: monitor:34b8:b:7db3497962</text>
+
+  <rect x="368" y="266" width="258" height="62" rx="8" fill="#2A171C" stroke="#632635"/>
+  <text x="380" y="284" class="f" fill="#FDA4AF" font-size="11.5" font-weight="700">✕ 标题相同但正文不同 → 独立卡片</text>
+  <text x="380" y="301" class="f" fill="#CBD5E1" font-size="11">10.0.0.88 CPU 满载接口超时（不同节点）</text>
+  <text x="380" y="316" class="m" fill="#FCA5A5" font-size="10">template_key: monitor:34b8:b:0116c99bf6</text>
+
+  <line x1="642" y1="224" x2="688" y2="224" stroke="#FBBF24" stroke-width="2" marker-end="url(#arrAmber)"/>
+
+  <!-- Step 3: L1 + L2 Dual Engine Triage -->
+  <rect x="698" y="106" width="454" height="236" rx="14" fill="#151E30" stroke="#2D4263"/>
+  <rect x="714" y="122" width="60" height="20" rx="10" fill="#143528"/>
+  <text x="744" y="136" text-anchor="middle" class="f" fill="#4ADE80" font-size="11" font-weight="700">STEP 3</text>
+  <text x="714" y="164" class="f" fill="#F8FAFC" font-size="15.5" font-weight="700">L1 本地规则 + L2 AI 精准分级</text>
+  <text x="714" y="186" class="f" fill="#94A3B8" font-size="11.5">送交 AI 前自动对手机号/身份证脱敏 · 提示词注入隔离 · 规则修改零 AI 即时重算</text>
+
+  <!-- 4 Priority Tiles -->
+  <rect x="714" y="198" width="206" height="60" rx="8" fill="#2A161A" stroke="#6B242F"/>
+  <text x="726" y="218" class="f" fill="#FCA5A5" font-size="12.5" font-weight="700">P0 紧急必办</text>
+  <text x="726" y="236" class="f" fill="#E2E8F0" font-size="11">主送/反馈 @我 + 紧急/临期</text>
+  <text x="726" y="250" class="f" fill="#FCA5A5" font-size="10.5">邮件已读仍持续追踪 + 弹窗强提醒</text>
+
+  <rect x="932" y="198" width="204" height="60" rx="8" fill="#292012" stroke="#66491D"/>
+  <text x="944" y="218" class="f" fill="#FCD34D" font-size="12.5" font-weight="700">P1 重要关注</text>
+  <text x="944" y="236" class="f" fill="#E2E8F0" font-size="11">负责项目待办 / 主送协作 / 告警</text>
+  <text x="944" y="250" class="f" fill="#FCD34D" font-size="10.5">AI 提炼行动摘要 + 截止时间倒计时</text>
+
+  <rect x="714" y="268" width="206" height="60" rx="8" fill="#152238" stroke="#284775"/>
+  <text x="726" y="288" class="f" fill="#93C5FD" font-size="12.5" font-weight="700">P2 一般提醒</text>
+  <text x="726" y="306" class="f" fill="#E2E8F0" font-size="11">常规跟进 / 自己刚回复过的反馈</text>
+  <text x="726" y="320" class="f" fill="#93C5FD" font-size="10.5">不弹窗打扰 · 支持 24h 一键批量归档</text>
+
+  <rect x="932" y="268" width="204" height="60" rx="8" fill="#1A1F2B" stroke="#334155"/>
+  <text x="944" y="288" class="f" fill="#CBD5E1" font-size="12.5" font-weight="700">已自动过滤（可捞回）</text>
+  <text x="944" y="306" class="f" fill="#94A3B8" font-size="11">无关抄送 / @他人反馈 / 周报公告</text>
+  <text x="944" y="320" class="f" fill="#4ADE80" font-size="10.5">误杀可一键「捞回并记住」自动加规则</text>
+
+  <!-- Bottom Row: Auto Handler & Schedule -->
+  <rect x="48" y="366" width="540" height="218" rx="14" fill="#12211D" stroke="#204E40"/>
+  <text x="68" y="396" class="f" fill="#4ADE80" font-size="16" font-weight="700">安全白名单自动办理（默认关闭 + 默认 Dry-Run 演练）</text>
+  <text x="68" y="420" class="f" fill="#CBD5E1" font-size="12.5">• 内置「任务接收确认」安全插件：支持自动给设计评分点 5 星并点击「接收确认」</text>
+  <text x="68" y="442" class="f" fill="#CBD5E1" font-size="12.5">• 先用 Dry-Run 演练查看命中清单，确认无误后再开启真实执行与每日上限</text>
+  <text x="68" y="464" class="f" fill="#CBD5E1" font-size="12.5">• 每次执行均校验页面回执并写入审计日志，小工具底部「已自动办理」可随时核对</text>
+  <rect x="68" y="482" width="500" height="82" rx="10" fill="#231418" stroke="#632635"/>
+  <text x="84" y="504" class="f" fill="#FDA4AF" font-size="12.5" font-weight="700">不可绕过的安全红线（硬编码拒绝自动办理）</text>
+  <text x="84" y="526" class="f" fill="#E2E8F0" font-size="12">✕ 审批 / 签批 / 资金 / 报销 / 合同 / 付款 / 人事 / 发文 / 盖章等高风险流程</text>
+  <text x="84" y="548" class="f" fill="#94A3B8" font-size="11.5">✕ 任何未在安全插件白名单内的 OA 页面一律只提醒不操作，AI 无权触发自动办理</text>
+
+  <rect x="612" y="366" width="540" height="218" rx="14" fill="#161D2E" stroke="#2C3D5E"/>
+  <text x="632" y="396" class="f" fill="#60A5FA" font-size="16" font-weight="700">持久化提醒调度 · 二级明细下钻 · 本地规则闭环</text>
+  <text x="632" y="422" class="f" fill="#CBD5E1" font-size="12.5">• 持久化日程（oa_schedules）：P0 首次弹窗、DDL 临期前 1 小时提醒、超期复核</text>
+  <text x="632" y="444" class="f" fill="#CBD5E1" font-size="12.5">• 跨午夜勿扰时段（DND）：勿扰期间静默暂缓，离开勿扰或电脑唤醒后补发一次</text>
+  <text x="632" y="466" class="f" fill="#CBD5E1" font-size="12.5">• 邮件二级下钻页：展开完整正文、反馈时间线、同组历史列表，支持整组完成/静音</text>
+  <text x="632" y="488" class="f" fill="#CBD5E1" font-size="12.5">• 本地规则即刻重算：增删发件人白/黑名单或关键词规则，零 AI 耗时秒刷新浮窗</text>
+  <rect x="632" y="508" width="500" height="56" rx="10" fill="#101827" stroke="#253654"/>
+  <text x="648" y="530" class="f" fill="#93C5FD" font-size="12" font-weight="600">主界面 &amp; 浮窗双端均支持 P0 / P1 / P2 一键分页与分组折叠</text>
+  <text x="648" y="550" class="f" fill="#94A3B8" font-size="11.5">海量 P1 告警一键收起，直达 P0 或 P2，折叠状态自动本地持久化</text>
+</svg>
