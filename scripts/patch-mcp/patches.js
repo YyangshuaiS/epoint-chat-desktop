@@ -378,6 +378,254 @@ async function executeOaTaskConfirm(args) {
 export const OA_TASK_CONFIRM_EXPORT = `    executeOaTaskConfirm,
 `;
 
+export const OA_MAIL_DETAIL_TOOL_DEF = `        {
+            name: 'fetch_oa_mail_detail',
+            description: '在客户端隐藏静音窗口中加载 OA 邮件详情页，提取主送人(To)、抄送人(CC)、邮件标签、完整正文、附件名与邮件反馈列表（含 @提及用户ID），不暴露任何 token。',
+            inputSchema: {
+                type: 'object',
+                properties: {
+                    url: { type: 'string', description: '邮件详情页 http/https 链接（mailreceivedetail）' },
+                },
+                required: ['url'],
+            },
+        },
+`;
+
+export const OA_MAIL_DETAIL_CASE = `        case 'fetch_oa_mail_detail':
+            return executeFetchOaMailDetail(args);
+`;
+
+export const OA_MAIL_DETAIL_FUNCTION = `/**
+ * 在客户端隐藏静音窗口中加载 OA 邮件详情页并提取结构化内容（主送/抄送/标签/正文/反馈与 @提及）：
+ * 复用已验证的 mcp:oa-sso-url 免登链路，全程不向外部暴露任何 token 或 Cookie。
+ */
+async function executeFetchOaMailDetail(args) {
+    const url = String((args && args.url) || '').trim();
+    if (!/^https?:\\/\\//i.test(url)) {
+        throw new Error('url 必须为 http/https 链接');
+    }
+    const sso = await ipcCall('mcp:oa-sso-url', { url }, 15000);
+    if (sso && sso.error) {
+        return { ok: false, error: '构造免登地址失败：' + sso.error };
+    }
+    const loadTarget = (sso && sso.ssoUrl) || url;
+    const { BrowserWindow } = require('electron');
+    const win = new BrowserWindow({
+        show: false,
+        width: 1280,
+        height: 900,
+        webPreferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true,
+        },
+    });
+    let watchdog = null;
+    try {
+        win.webContents.setAudioMuted(true);
+        win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const waitSettled = async (maxMs) => {
+            const end = Date.now() + maxMs;
+            while (Date.now() < end && !win.isDestroyed()) {
+                const cur = String(win.webContents.getURL() || '');
+                const loading = win.webContents.isLoading();
+                if (cur && !loading && cur.indexOf('/rest/common/addCookie') === -1) {
+                    await sleep(600);
+                    if (!win.isDestroyed() && !win.webContents.isLoading()) return cur;
+                }
+                await sleep(300);
+            }
+            return win.isDestroyed() ? '' : String(win.webContents.getURL() || '');
+        };
+        const runPromise = (async () => {
+            try {
+                await win.loadURL(loadTarget);
+            } catch (e) {
+                if (!e || e.code !== 'ERR_ABORTED') throw e;
+            }
+            await waitSettled(12000);
+            const script = \`(async function(){
+                try {
+                    var collectDocs = function(rootDoc) {
+                        var docs = [rootDoc];
+                        try {
+                            var frames = rootDoc.querySelectorAll('iframe');
+                            for (var i = 0; i < frames.length; i++) {
+                                try {
+                                    var fd = frames[i].contentDocument;
+                                    if (fd) docs = docs.concat(collectDocs(fd));
+                                } catch (e) {}
+                            }
+                        } catch (e) {}
+                        return docs;
+                    };
+                    var findInDocs = function(selector) {
+                        var docs = collectDocs(document);
+                        for (var i = 0; i < docs.length; i++) {
+                            var el = docs[i].querySelector(selector);
+                            if (el) return { el: el, doc: docs[i] };
+                        }
+                        return { el: null, doc: document };
+                    };
+                    var waitEnd = Date.now() + 10000;
+                    var mailDoc = document;
+                    while (Date.now() < waitEnd) {
+                        var bodyHit = findInDocs('#mailcontent, .d-mail-con-body');
+                        var headHit = findInDocs('#mail-compact-container');
+                        if (bodyHit.el || headHit.el) {
+                            mailDoc = bodyHit.el ? bodyHit.doc : headHit.doc;
+                            var btxt = bodyHit.el ? String(bodyHit.el.innerText || bodyHit.el.textContent || '').trim() : '';
+                            var htxt = headHit.el ? String(headHit.el.innerText || headHit.el.textContent || '').trim() : '';
+                            if (btxt.length > 0 || htxt.length > 0) break;
+                        }
+                        await new Promise(function(r){ setTimeout(r, 300); });
+                    }
+                    var parsePeople = function(rootEl) {
+                        if (!rootEl) return [];
+                        var spans = Array.from(rootEl.querySelectorAll('span[data-id]'));
+                        var out = [];
+                        var seen = {};
+                        for (var i = 0; i < spans.length; i++) {
+                            var id = String(spans[i].getAttribute('data-id') || '').trim();
+                            var name = String(spans[i].innerText || spans[i].textContent || '').trim();
+                            if (!name && !id) continue;
+                            var key = id || name;
+                            if (seen[key]) continue;
+                            seen[key] = true;
+                            out.push({ id: id, name: name });
+                        }
+                        if (!out.length) {
+                            var rawText = String(rootEl.innerText || rootEl.textContent || '').trim();
+                            if (rawText) {
+                                var parts = rawText.split('、');
+                                for (var j = 0; j < parts.length; j++) {
+                                    var nm = String(parts[j] || '').trim();
+                                    if (nm && !seen[nm]) {
+                                        seen[nm] = true;
+                                        out.push({ id: '', name: nm });
+                                    }
+                                }
+                            }
+                        }
+                        return out;
+                    };
+                    var compact = mailDoc.querySelector('#mail-compact-container') || findInDocs('#mail-compact-container').el;
+                    var fromPeople = parsePeople(compact ? compact.querySelector('.m-from') : null);
+                    var toUsers = parsePeople(compact ? compact.querySelector('.m-to') : null);
+                    var ccRoot = (compact && compact.querySelector('.m-cc')) || mailDoc.querySelector('.m-cc, #mail-cc, [data-field="cc"]');
+                    var ccUsers = parsePeople(ccRoot);
+                    if (!ccUsers.length) {
+                        var rows = Array.from(mailDoc.querySelectorAll('tr, .detail-info-row, .mail-info-row, li'));
+                        for (var r = 0; r < rows.length; r++) {
+                            var rt = String(rows[r].innerText || '').trim();
+                            if (rt.indexOf('抄送') !== -1 && rt.indexOf('抄送') < 10) {
+                                var foundCc = parsePeople(rows[r]);
+                                if (foundCc.length) { ccUsers = foundCc; break; }
+                            }
+                        }
+                    }
+                    var sendTimeEl = compact ? compact.querySelector('.m-send-t') : null;
+                    var sendTimeText = sendTimeEl ? String(sendTimeEl.innerText || sendTimeEl.textContent || '').trim() : '';
+                    var labelEls = Array.from(mailDoc.querySelectorAll('.mail-tag, .tag-item, .label-item, .sign-name, .d-mail-tags span, .detail-tags span'));
+                    var labels = [];
+                    var labelSeen = {};
+                    for (var li = 0; li < labelEls.length; li++) {
+                        var lt = String(labelEls[li].innerText || labelEls[li].textContent || '').trim();
+                        if (lt && lt.length <= 24 && !labelSeen[lt]) {
+                            labelSeen[lt] = true;
+                            labels.push(lt);
+                        }
+                    }
+                    var attEls = Array.from(mailDoc.querySelectorAll('.detail-info-attach a'));
+                    var attachments = [];
+                    for (var ai = 0; ai < attEls.length; ai++) {
+                        var an = String(attEls[ai].getAttribute('title') || attEls[ai].innerText || '').trim();
+                        if (an) attachments.push(an);
+                    }
+                    var bodyEl = mailDoc.querySelector('#mailcontent, .d-mail-con-body') || findInDocs('#mailcontent, .d-mail-con-body').el;
+                    var fullBodyText = bodyEl ? String(bodyEl.innerText || bodyEl.textContent || '').trim().slice(0, 8000) : '';
+                    var fbList = mailDoc.querySelector('#mail-feedback') || findInDocs('#mail-feedback').el;
+                    var fbItems = fbList ? Array.from(fbList.querySelectorAll('.mail-feedback-item')).slice(0, 20) : [];
+                    var feedbacks = [];
+                    for (var fi = 0; fi < fbItems.length; fi++) {
+                        var item = fbItems[fi];
+                        var userEl = item.querySelector('.mail-feedback-user');
+                        var deptEl = item.querySelector('.from-dept');
+                        var timeEl = item.querySelector('.time');
+                        var conEl = item.querySelector('.content');
+                        var atEls = conEl ? Array.from(conEl.querySelectorAll('.atwho-aimed')) : [];
+                        var mentions = [];
+                        var mSeen = {};
+                        for (var mi = 0; mi < atEls.length; mi++) {
+                            var mid = String(atEls[mi].getAttribute('data-atwho-id') || '').trim();
+                            var mname = String(atEls[mi].innerText || atEls[mi].textContent || '').trim();
+                            if (mname.indexOf('@') === 0) mname = mname.slice(1).trim();
+                            var mk = mid || mname;
+                            if (mk && !mSeen[mk]) {
+                                mSeen[mk] = true;
+                                mentions.push({ id: mid, name: mname });
+                            }
+                        }
+                        feedbacks.push({
+                            id: String(item.getAttribute('id') || ''),
+                            authorId: userEl ? String(userEl.getAttribute('data-id') || '').trim() : '',
+                            authorName: userEl ? String(userEl.innerText || userEl.textContent || '').trim() : '',
+                            authorDept: deptEl ? String(deptEl.innerText || deptEl.textContent || '').trim() : '',
+                            time: timeEl ? String(timeEl.innerText || timeEl.textContent || '').trim() : '',
+                            content: conEl ? String(conEl.innerText || conEl.textContent || '').trim().slice(0, 2000) : '',
+                            mentions: mentions
+                        });
+                    }
+                    var pageTitle = String(document.title || '').trim();
+                    if (!bodyEl && !compact && pageTitle.indexOf('登录') !== -1) {
+                        return { ok: false, error: '页面跳转到登录页，免登会话未生效' };
+                    }
+                    return {
+                        ok: true,
+                        pageTitle: pageTitle,
+                        fromUser: fromPeople.length ? fromPeople[0] : null,
+                        sendTimeText: sendTimeText,
+                        toUsers: toUsers,
+                        ccUsers: ccUsers,
+                        labels: labels,
+                        attachments: attachments,
+                        fullBodyText: fullBodyText,
+                        feedbacks: feedbacks
+                    };
+                } catch (err) {
+                    return { ok: false, error: '邮件详情解析异常：' + String((err && err.message) || err) };
+                }
+            })()\`;
+            let lastErr = null;
+            for (let attempt = 0; attempt < 3; attempt += 1) {
+                try {
+                    return await win.webContents.executeJavaScript(script, true);
+                } catch (err) {
+                    lastErr = err;
+                    await sleep(1000);
+                    await waitSettled(5000);
+                }
+            }
+            return { ok: false, error: '邮件详情脚本执行失败：' + String((lastErr && lastErr.message) || lastErr) };
+        })();
+        const timeoutPromise = new Promise((_, reject) => {
+            watchdog = setTimeout(() => reject(new Error('隐藏窗口读取邮件详情超时（28秒）')), 28000);
+        });
+        return await Promise.race([runPromise, timeoutPromise]);
+    } finally {
+        if (watchdog) clearTimeout(watchdog);
+        try {
+            if (!win.isDestroyed()) win.destroy();
+        } catch (e) {}
+    }
+}
+
+`;
+
+export const OA_MAIL_DETAIL_EXPORT = `    executeFetchOaMailDetail,
+`;
+
 // ---------------- render 侧 ----------------
 
 export const RENDER_HANDLER = `    // 监听发送消息请求
@@ -738,23 +986,28 @@ export const PATCHES = [
       text.includes("name: 'get_oa_message_types'") &&
       text.includes("name: 'get_oa_messages'") &&
       text.includes("name: 'open_oa_url'") &&
-      text.includes("name: 'execute_oa_task_confirm'"),
+      text.includes("name: 'execute_oa_task_confirm'") &&
+      text.includes("name: 'fetch_oa_mail_detail'"),
     edits: [
       { name: '工具定义', find: '    ];\n}\n\n/**\n * 执行 MCP 工具', before: TOOL_DEFINITION, skipIf: "name: 'send_message'" },
       { name: 'OA 工具定义', find: '    ];\n}\n\n/**\n * 执行 MCP 工具', before: OA_TOOL_DEFINITIONS, skipIf: "name: 'get_oa_message_types'" },
       { name: 'OA 自动接收工具定义', find: '    ];\n}\n\n/**\n * 执行 MCP 工具', before: OA_TASK_CONFIRM_TOOL_DEF, skipIf: "name: 'execute_oa_task_confirm'" },
+      { name: 'OA 邮件详情工具定义', find: '    ];\n}\n\n/**\n * 执行 MCP 工具', before: OA_MAIL_DETAIL_TOOL_DEF, skipIf: "name: 'fetch_oa_mail_detail'" },
       { name: '执行分支', find: "        case 'search_contacts':\n            return executeSearchContacts(args);\n", after: EXECUTE_CASE, skipIf: "case 'send_message':" },
       { name: 'OA 执行分支', find: "        case 'search_contacts':\n            return executeSearchContacts(args);\n", after: OA_EXECUTE_CASES, skipIf: "case 'get_oa_message_types':" },
       { name: 'OA 自动接收执行分支', find: "        case 'search_contacts':\n            return executeSearchContacts(args);\n", after: OA_TASK_CONFIRM_CASE, skipIf: "case 'execute_oa_task_confirm':" },
+      { name: 'OA 邮件详情执行分支', find: "        case 'search_contacts':\n            return executeSearchContacts(args);\n", after: OA_MAIL_DETAIL_CASE, skipIf: "case 'fetch_oa_mail_detail':" },
       { name: 'IPC 回复通道', find: "        'mcp:search-contacts-reply',\n", after: REPLY_CHANNEL, skipIf: "'mcp:send-message-reply'" },
       { name: 'OA IPC 回复通道', find: "        'mcp:search-contacts-reply',\n", after: OA_REPLY_CHANNELS, skipIf: "'mcp:oa-types-reply'" },
       { name: 'OA 自动接收回复通道', find: "        'mcp:search-contacts-reply',\n", after: OA_TASK_CONFIRM_REPLY, skipIf: "'mcp:oa-sso-url-reply'" },
       { name: '发送函数', find: '/**\n * 执行搜索联系人/群组\n */', before: EXECUTE_FUNCTION, skipIf: 'async function executeSendMessage(' },
       { name: 'OA 工具函数', find: '/**\n * 执行搜索联系人/群组\n */', before: OA_EXECUTE_FUNCTIONS, skipIf: 'async function executeGetOaMessageTypes(' },
       { name: 'OA 自动接收函数', find: '/**\n * 执行搜索联系人/群组\n */', before: OA_TASK_CONFIRM_FUNCTION, skipIf: 'async function executeOaTaskConfirm(' },
+      { name: 'OA 邮件详情函数', find: '/**\n * 执行搜索联系人/群组\n */', before: OA_MAIL_DETAIL_FUNCTION, skipIf: 'async function executeFetchOaMailDetail(' },
       { name: '导出', find: '    initIpcReplyListener,\n', after: EXPORT_FUNCTION, skipIf: '    executeSendMessage,' },
       { name: 'OA 导出', find: '    initIpcReplyListener,\n', after: OA_EXPORT_FUNCTIONS, skipIf: '    executeGetOaMessageTypes,' },
-      { name: 'OA 自动接收导出', find: '    initIpcReplyListener,\n', after: OA_TASK_CONFIRM_EXPORT, skipIf: '    executeOaTaskConfirm,' }
+      { name: 'OA 自动接收导出', find: '    initIpcReplyListener,\n', after: OA_TASK_CONFIRM_EXPORT, skipIf: '    executeOaTaskConfirm,' },
+      { name: 'OA 邮件详情导出', find: '    initIpcReplyListener,\n', after: OA_MAIL_DETAIL_EXPORT, skipIf: '    executeFetchOaMailDetail,' }
     ]
   },
   {

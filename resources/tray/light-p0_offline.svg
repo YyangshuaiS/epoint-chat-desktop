@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-labelledby="t_light_p0_offline">
+  <title id="t_light_p0_offline">新点通讯工作台 - 客户端离线且有未读 P0 紧急 OA</title>
+  <defs>
+    <mask id="m_light_p0_offline">
+      <rect x="0" y="0" width="16" height="16" fill="#fff"/>
+      <line x1="1" y1="15" x2="15" y2="1" stroke="#000" stroke-width="3.2" stroke-linecap="round"/>
+      <circle cx="12.4" cy="12.4" r="4.5" fill="#000"/>
+      
+    </mask>
+  </defs>
+  <g mask="url(#m_light_p0_offline)">
+  <path d="M9 2.5 H3.5 A2 2 0 0 0 1.5 4.5 V10.5 A2 2 0 0 0 3.5 12.5 H4 V14.5 L6.5 12.5 H12.5 A2 2 0 0 0 14.5 10.5 V7.5"
+        fill="none" stroke="#16181D" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="4" y="5" width="4" height="1.5" rx="0.75" fill="#16181D"/>
+  <rect x="4" y="8" width="6" height="1.5" rx="0.75" fill="#16181D" opacity="0.65"/>
+  <path d="M11.2 2.5 H14.5 V5.8" fill="none" stroke="#16181D" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.65"/>
+  </g>
+  <line x1="2" y1="14" x2="14" y2="2" stroke="#16181D" stroke-width="1.5" stroke-linecap="round"/>
+  
+  <circle cx="12.4" cy="12.4" r="3.4" fill="#E5484D"/><rect x="11.8" y="10.1" width="1.2" height="2.7" rx="0.6" fill="#FFFFFF"/><circle cx="12.4" cy="14.0" r="0.65" fill="#FFFFFF"/>
+</svg>

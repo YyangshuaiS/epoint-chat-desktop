@@ -9,6 +9,7 @@
  * - 纯函数、无 IO，便于单测与离线回放
  */
 import { matchProject } from '../config.js';
+import { classifyMailType } from './mail-detail.js';
 
 /** 二级分类 → 标准大类。除 8 个已知分类外，一些近似叫法也在此兜底。 */
 export const CATEGORY_MAP = {
@@ -33,8 +34,8 @@ export const RULE_KINDS = ['sender_allow', 'sender_block', 'keyword_allow', 'key
 /** 合法优先级。 */
 export const PRIORITIES = ['P0', 'P1', 'P2', 'filtered'];
 
-/** 严重告警关键词：命中后项目告警升 P0。 */
-const SEVERE_ALARM_RE = /即将爆满|特大异常|故障|宕机|漏洞/;
+/** 严重告警关键词：命中后项目告警升 P0 / 运维监控升 P1。 */
+const SEVERE_ALARM_RE = /即将爆满|重大异常|特大异常|故障|宕机|漏洞/;
 
 /** 全员公告 / 行政通知特征（命中且未被点名/项目覆盖时默认过滤）。 */
 const FULL_STAFF_RE = /全员通知|全员公告|全体同事|全体成员|行政部|办公楼|空调检修|食堂|班车|体检|团建|停水|停电通知/;
@@ -257,16 +258,31 @@ function buildVerdict(message, category, patch = {}) {
  * @param {{config?: object, rules?: object[], now?: number}} options
  * @returns {{verdict: object, needsAi: boolean, mustKeep: boolean, category: string, autoHandleCandidate: string|null}}
  */
-export function evaluateRules(message, { config = {}, rules = [], now = Date.now() } = {}) {
+export function evaluateRules(
+  message,
+  { config = {}, rules = [], now = Date.now(), mailDetail = null } = {}
+) {
   const msg = message || {};
   const typeName = String(msg.typeName || '').trim();
   const fromUser = String(msg.fromUser || '').trim();
   const title = String(msg.title || '');
   const contentText = String(msg.contentText || '');
-  const text = `${title}\n${contentText}`;
+  const detail = mailDetail && typeof mailDetail === 'object' ? mailDetail : null;
+  const fullBody = detail && detail.fullBody ? String(detail.fullBody) : '';
+  const latestFeedback =
+    detail && Array.isArray(detail.feedbacks) && detail.feedbacks.length > 0
+      ? detail.feedbacks[0]
+      : null;
+  const latestFeedbackText = latestFeedback ? String(latestFeedback.content || '') : '';
+  const effectiveBody = latestFeedbackText || fullBody || contentText;
+  const text = [title, contentText, fullBody, latestFeedbackText].filter(Boolean).join('\n');
   const isRead = Boolean(msg.isRead);
   const templateKey = String(msg.templateKey || '');
   const category = categoryOf(typeName);
+  const mailType = category === 'mail' ? (detail && detail.mailType) || classifyMailType(msg, detail) : '';
+  const userRole = detail ? String(detail.userRole || 'unknown') : 'unknown';
+  const mentionedMe = Boolean(detail && detail.mentionedMe);
+  const hasConfiguredProjects = Array.isArray(config.projects) && config.projects.length > 0;
 
   // ---- 1) 本地用户规则优先（block 优先于 allow，避免白名单意外放行屏蔽源） ----
   const orderedRules = [...(Array.isArray(rules) ? rules : [])]
@@ -312,17 +328,19 @@ export function evaluateRules(message, { config = {}, rules = [], now = Date.now
     };
   }
 
-  // ---- 2) 防误杀护栏：项目命中 / 强点名语气 ----
+  // ---- 2) 防误杀护栏：项目命中 / 强点名语气 / 反馈 @我 ----
   const project = matchProject(config.projects || [], text);
   const myProject = Boolean(project);
-  const strongNamed = hasStrongNaming(text);
+  const strongNamed = hasStrongNaming(text) || mentionedMe;
   const forceKeep = myProject || strongNamed;
   const projectLabel = myProject ? String(project.name || project.id || '') : '';
-  const keepNote = myProject
-    ? `命中我负责项目「${projectLabel}」`
-    : strongNamed
-      ? '命中点名/强要求语气'
-      : '';
+  const keepNote = mentionedMe
+    ? '正文/反馈中明确 @我'
+    : myProject
+      ? `命中我负责项目「${projectLabel}」`
+      : strongNamed
+        ? '命中点名/强要求语气'
+        : '';
 
   // ---- 3) 默认过滤（未被项目/点名覆盖时） ----
   if (!forceKeep) {
@@ -341,7 +359,7 @@ export function evaluateRules(message, { config = {}, rules = [], now = Date.now
         autoHandleCandidate: null
       };
     }
-    if (isNoSubstanceFeedback(category, contentText)) {
+    if (isNoSubstanceFeedback(category, effectiveBody)) {
       return {
         verdict: buildVerdict(msg, category, {
           priority: 'filtered',
@@ -363,38 +381,221 @@ export function evaluateRules(message, { config = {}, rules = [], now = Date.now
   const summary = summarize(msg);
   const keepSuffix = forceKeep ? `（${keepNote}，强制保留）` : '';
 
-  // ---- 4) 系统机器人模板化运维广播：默认降级 P2 ----
-  if (category === 'mail' && isSystemBot(fromUser)) {
-    const severe = isSevereAlarm(text);
-    const priority = severe || forceKeep ? 'P1' : 'P2';
-    return {
-      verdict: buildVerdict(msg, category, {
-        priority,
-        reason: severe
-          ? `系统机器人运维广播命中严重告警词，保留为 P1${keepSuffix}`
-          : forceKeep
-            ? `系统机器人模板广播${keepSuffix}`
-            : '系统机器人模板化运维广播，默认降级为 P2',
-        ddlAt,
-        actionSummary: summary,
-        confidence: 0.9,
-        source: 'rule',
-        followupStatus: 'tracking'
-      }),
-      needsAi: false,
-      mustKeep: forceKeep,
-      category,
-      autoHandleCandidate: null
-    };
-  }
-
-  // ---- 5) 按标准大类执行差异化策略 ----
+  // ---- 4) 6 类邮件精细判定矩阵（含深度解析的 主送/抄送/反馈@我/完整正文） ----
   if (category === 'mail') {
-    const isFeedback = /邮件反馈/.test(typeName);
-    let priority = isFeedback ? 'P1' : 'P2';
-    if (strongNamed) priority = 'P1';
-    // 邮件已读依然保留并持续追踪，不自动归档
-    const reasonParts = [isFeedback ? '邮件反馈需持续跟进' : '邮件通知需持续追踪'];
+    // 4.1 运维监控类（高频重复模板）
+    if (mailType === 'monitor' || isSystemBot(fromUser)) {
+      const severe = isSevereAlarm(text);
+      const priority = severe || forceKeep ? 'P1' : 'P2';
+      // 有深度解析完整正文时交给 L2 AI 提炼核心异常摘要；无深度解析且为系统机器人时维持零 AI 消耗
+      const needsAi = Boolean(detail && fullBody);
+      return {
+        verdict: buildVerdict(msg, category, {
+          priority,
+          reason: severe
+            ? `运维监控类邮件命中严重告警词，保留为 P1${keepSuffix}`
+            : forceKeep
+              ? `运维监控类邮件${keepSuffix}`
+              : '运维监控类重复播报，默认降级为 P2 并同源聚合',
+          ddlAt,
+          actionSummary: summary,
+          confidence: 0.9,
+          source: 'rule',
+          followupStatus: 'tracking'
+        }),
+        needsAi,
+        mustKeep: forceKeep,
+        category,
+        autoHandleCandidate: null
+      };
+    }
+
+    // 4.2 部门周报 / 行政公告类
+    if (mailType === 'broadcast') {
+      if (!forceKeep && !hasFutureDdl) {
+        return {
+          verdict: buildVerdict(msg, category, {
+            priority: 'filtered',
+            reason: '部门周报/行政公告且未点名、无截止时间，默认过滤',
+            confidence: 0.9,
+            source: 'rule',
+            followupStatus: 'filtered'
+          }),
+          needsAi: false,
+          mustKeep: false,
+          category,
+          autoHandleCandidate: null
+        };
+      }
+      return {
+        verdict: buildVerdict(msg, category, {
+          priority: 'P2',
+          reason: hasFutureDdl ? `公告/周报类邮件含未来截止时间，保留为 P2${keepSuffix}` : `周报/公告${keepSuffix}`,
+          ddlAt,
+          actionSummary: summary,
+          confidence: 0.8,
+          source: 'rule',
+          followupStatus: 'tracking'
+        }),
+        needsAi: Boolean(detail && fullBody),
+        mustKeep: forceKeep,
+        category,
+        autoHandleCandidate: null
+      };
+    }
+
+    // 4.3 每日工作提醒
+    if (mailType === 'work_remind') {
+      return {
+        verdict: buildVerdict(msg, category, {
+          priority: 'P2',
+          reason: '每日定时工作提醒，保留最新 1 天并同源折叠',
+          ddlAt,
+          actionSummary: summary,
+          confidence: 0.85,
+          source: 'rule',
+          followupStatus: 'tracking'
+        }),
+        needsAi: Boolean(detail && fullBody),
+        mustKeep: forceKeep,
+        category,
+        autoHandleCandidate: null
+      };
+    }
+
+    // 4.4 安全 / 专项整改类
+    if (mailType === 'rectify') {
+      const isCollection = /多项目|合集|汇总/.test(title);
+      if (isCollection && detail && fullBody && hasConfiguredProjects && !myProject && !mentionedMe && userRole !== 'to') {
+        return {
+          verdict: buildVerdict(msg, category, {
+            priority: 'filtered',
+            reason: '多项目安全整改合集全文未涉及我负责项目且未 @我，默认过滤',
+            confidence: 0.88,
+            source: 'rule',
+            followupStatus: 'filtered'
+          }),
+          needsAi: false,
+          mustKeep: false,
+          category,
+          autoHandleCandidate: null
+        };
+      }
+      const urgent = TODO_URGENT_RE.test(text) || (hasFutureDdl && ddlAt - now <= 48 * 3600 * 1000);
+      const priority = urgent && (myProject || mentionedMe || userRole === 'to') ? 'P0' : 'P1';
+      return {
+        verdict: buildVerdict(msg, category, {
+          priority,
+          reason: urgent ? `安全/专项整改类紧急邮件${keepSuffix}` : `安全/专项整改类邮件需跟进${keepSuffix}`,
+          ddlAt,
+          actionSummary: summary,
+          confidence: 0.88,
+          source: 'rule',
+          followupStatus: 'tracking'
+        }),
+        needsAi: true,
+        mustKeep: myProject || mentionedMe || userRole === 'to',
+        category,
+        autoHandleCandidate: null
+      };
+    }
+
+    // 4.5 邮件反馈（协作回复链）
+    if (mailType === 'feedback' || /邮件反馈/.test(typeName)) {
+      if (detail && detail.latestFeedbackIsMe) {
+        return {
+          verdict: buildVerdict(msg, category, {
+            priority: 'P2',
+            reason: '最新邮件反馈为本人发出，保留低优持续追踪',
+            ddlAt,
+            actionSummary: summary,
+            confidence: 0.9,
+            source: 'rule',
+            followupStatus: 'tracking'
+          }),
+          needsAi: false,
+          mustKeep: false,
+          category,
+          autoHandleCandidate: null
+        };
+      }
+      if (detail && detail.latestFeedbackMentionsMe) {
+        const urgent = TODO_URGENT_RE.test(latestFeedbackText) || (hasFutureDdl && ddlAt - now <= 24 * 3600 * 1000);
+        return {
+          verdict: buildVerdict(msg, category, {
+            priority: urgent ? 'P0' : 'P1',
+            reason: urgent ? '邮件反馈中明确 @我 且含紧急/催办要求' : '邮件反馈中明确 @我，需重点跟进',
+            ddlAt,
+            actionSummary: summary,
+            confidence: 0.94,
+            source: 'rule',
+            followupStatus: 'tracking'
+          }),
+          needsAi: true,
+          mustKeep: true,
+          category,
+          autoHandleCandidate: null
+        };
+      }
+      if (detail && detail.latestFeedbackMentionsOther && !myProject) {
+        return {
+          verdict: buildVerdict(msg, category, {
+            priority: 'filtered',
+            reason: '他人邮件反馈（最新反馈仅 @他人且未涉及我负责项目），默认过滤',
+            confidence: 0.9,
+            source: 'rule',
+            followupStatus: 'filtered'
+          }),
+          needsAi: false,
+          mustKeep: false,
+          category,
+          autoHandleCandidate: null
+        };
+      }
+      const reasonParts = ['邮件反馈需持续跟进'];
+      if (forceKeep) reasonParts.push(`${keepNote}，禁止过滤`);
+      if (isRead) reasonParts.push('已读仍保留追踪');
+      return {
+        verdict: buildVerdict(msg, category, {
+          priority: 'P1',
+          reason: reasonParts.join('；'),
+          ddlAt,
+          actionSummary: summary,
+          confidence: 0.8,
+          source: 'rule',
+          followupStatus: 'tracking'
+        }),
+        needsAi: true,
+        mustKeep: forceKeep,
+        category,
+        autoHandleCandidate: null
+      };
+    }
+
+    // 4.6 项目内部 / 业务协作邮件（主送 To vs 抄送 CC 差异化）
+    if (userRole === 'cc' && !mentionedMe) {
+      const reasonParts = [myProject ? `抄送邮件但命中负责项目「${projectLabel}」，知会关注` : '仅抄送（CC）且未 @我，交由 AI 判别是否需我处理'];
+      if (isRead) reasonParts.push('已读仍保留追踪');
+      return {
+        verdict: buildVerdict(msg, category, {
+          priority: 'P2',
+          reason: reasonParts.join('；'),
+          ddlAt,
+          actionSummary: summary,
+          confidence: 0.72,
+          source: 'rule',
+          followupStatus: 'tracking'
+        }),
+        needsAi: true,
+        mustKeep: myProject,
+        category,
+        autoHandleCandidate: null
+      };
+    }
+
+    const urgentCollab = (userRole === 'to' || mentionedMe) && hasFutureDdl && ddlAt - now <= 24 * 3600 * 1000;
+    let priority = urgentCollab ? 'P0' : userRole === 'to' || strongNamed ? 'P1' : 'P2';
+    const reasonParts = [userRole === 'to' ? '主送（To）协作邮件需跟进' : '邮件通知需持续追踪'];
     if (forceKeep) reasonParts.push(`${keepNote}，禁止过滤`);
     if (isRead) reasonParts.push('已读仍保留追踪');
     return {
@@ -403,7 +604,7 @@ export function evaluateRules(message, { config = {}, rules = [], now = Date.now
         reason: reasonParts.join('；'),
         ddlAt,
         actionSummary: summary,
-        confidence: priority === 'P1' ? 0.8 : 0.7,
+        confidence: priority === 'P1' || priority === 'P0' ? 0.82 : 0.7,
         source: 'rule',
         followupStatus: 'tracking'
       }),

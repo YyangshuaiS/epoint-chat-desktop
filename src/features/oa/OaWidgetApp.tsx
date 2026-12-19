@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  AtSign,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -41,6 +42,7 @@ import { cn } from '@/lib/utils';
 import type { TodoItem } from '@/stores/workbenchStore';
 import {
   type OaAutoLog,
+  type OaMailGroupData,
   type OaMessage,
   type OaWidgetState,
   autoLogStatusLabel,
@@ -49,8 +51,10 @@ import {
   isActiveOaMessage,
   isAutoLogDryRun,
   isFilteredOaMessage,
-  isMailReadTracking
+  isMailReadTracking,
+  mailTypeLabel
 } from './oaUi';
+import { OaMailGroupDetail } from './widget/OaMailGroupDetail';
 import { WidgetFeedSkeleton } from './widget/WidgetSkeletons';
 import { WorkbenchTodoFeed, isActionableTodo } from './widget/WorkbenchTodoFeed';
 
@@ -99,7 +103,7 @@ const MODE_OPTIONS: Array<{
   tooltip: string;
 }> = [
   { id: 'pin', icon: Pin, label: '置顶悬浮', tooltip: '置顶悬浮（始终保持在最前）' },
-  { id: 'dock', icon: PanelRight, label: '贴边自动隐藏', tooltip: '贴边自动隐藏（靠屏幕边缘停靠）' },
+  { id: 'dock', icon: PanelRight, label: '贴边自动隐藏', tooltip: '贴边自动隐藏（移开鼠标自动收起，移到屏幕侧边自动弹出）' },
   { id: 'desktop', icon: Monitor, label: '常规桌面贴层', tooltip: '常规桌面贴层（不遮挡其他窗口）' }
 ];
 
@@ -158,6 +162,10 @@ export function OaWidgetApp() {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [openDrawer, setOpenDrawer] = useState<DrawerKey>(null);
+  const [selectedGroupGuid, setSelectedGroupGuid] = useState('');
+  const [groupData, setGroupData] = useState<OaMailGroupData | null>(null);
+  const [loadingGroup, setLoadingGroup] = useState(false);
+  const [fetchingDetail, setFetchingDetail] = useState(false);
   const [now, setNow] = useState(Date.now());
 
   // 主题类同步到 html.dark
@@ -309,10 +317,67 @@ export function OaWidgetApp() {
   const handleTabChange = (next: string) => {
     const tab: WidgetTab = next === 'workbench' ? 'workbench' : 'oa';
     setActiveTab(tab);
+    setSelectedGroupGuid('');
+    setGroupData(null);
     try {
       localStorage.setItem(WIDGET_TAB_STORAGE_KEY, tab);
     } catch {
       /* ignore storage errors */
+    }
+  };
+
+  const openMailGroup = async (messageGuid: string) => {
+    setSelectedGroupGuid(messageGuid);
+    setLoadingGroup(true);
+    try {
+      const res = await invoke<OaMailGroupData>('oaGetMailGroup', { messageGuid });
+      setGroupData(res || null);
+      setError('');
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setLoadingGroup(false);
+    }
+  };
+
+  const handleFetchMailDetail = async (messageGuid: string) => {
+    if (fetchingDetail) return;
+    setFetchingDetail(true);
+    try {
+      const res = await invoke<{ ok?: boolean; error?: string }>('oaFetchMailDetail', {
+        messageGuid,
+        force: true,
+        retriage: true
+      });
+      if (res && res.ok === false && res.error) {
+        setError(res.error);
+      } else {
+        setError('');
+      }
+      await Promise.all([refreshOa(), openMailGroup(messageGuid)]);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setFetchingDetail(false);
+    }
+  };
+
+  const handleGroupAction = async (
+    templateKey: string,
+    messageGuid: string,
+    action: 'done' | 'mute_template'
+  ) => {
+    setBusy(`group:${messageGuid}`);
+    try {
+      await invoke('oaUpdateGroupVerdict', { templateKey, messageGuid, action });
+      setSelectedGroupGuid('');
+      setGroupData(null);
+      await refreshOa();
+      setError('');
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy('');
     }
   };
 
@@ -657,7 +722,31 @@ export function OaWidgetApp() {
           <ScrollArea className="min-h-0 flex-1">
             <div className="px-2.5 py-2.5">
               {activeTab === 'oa' ? (
-                loadingOa && !messages.length ? (
+                selectedGroupGuid ? (
+                  <OaMailGroupDetail
+                    data={groupData}
+                    loading={loadingGroup}
+                    fetchingDetail={fetchingDetail}
+                    busy={Boolean(busy)}
+                    onBack={() => {
+                      setSelectedGroupGuid('');
+                      setGroupData(null);
+                    }}
+                    onFetchDetail={handleFetchMailDetail}
+                    onOpenUrl={handleOpenUrl}
+                    onCompleteSingle={async (guid) => {
+                      await handleVerdict(guid, 'done');
+                      setSelectedGroupGuid('');
+                      setGroupData(null);
+                    }}
+                    onIgnoreSingle={async (guid) => {
+                      await handleVerdict(guid, 'ignored');
+                      setSelectedGroupGuid('');
+                      setGroupData(null);
+                    }}
+                    onGroupAction={handleGroupAction}
+                  />
+                ) : loadingOa && !messages.length ? (
                   <WidgetFeedSkeleton />
                 ) : !messages.length ? (
                   <div className="flex flex-col items-center gap-2 px-4 py-12 text-center">
@@ -708,6 +797,9 @@ export function OaWidgetApp() {
                               msg.actionSummary && msg.reason && msg.reason !== msg.actionSummary
                                 ? msg.reason
                                 : '';
+                            const collapsed = Number(msg.collapsedCount || 0);
+                            const displayTitle = collapsed > 0 && msg.groupTitle ? msg.groupTitle : msg.title;
+                            const mType = mailTypeLabel(msg.mailType);
 
                             return (
                               <Card
@@ -727,12 +819,39 @@ export function OaWidgetApp() {
                                     variant="neutral"
                                     className="max-w-[110px] truncate rounded-sm"
                                   >
-                                    {msg.typeName || '未分类'}
+                                    {mType || msg.typeName || '未分类'}
                                   </Badge>
-                                  {Number(msg.collapsedCount || 0) > 0 ? (
-                                    <Badge variant="p2" className="type-widget-mono">
-                                      已合并 {Number(msg.collapsedCount)} 条
+                                  {msg.mentionedMe ? (
+                                    <Badge variant="p0" className="gap-0.5">
+                                      <AtSign data-icon="inline-start" strokeWidth={1.75} />
+                                      @我
                                     </Badge>
+                                  ) : msg.userRole === 'cc' ? (
+                                    <Badge variant="neutral" className="rounded-sm">
+                                      抄送
+                                    </Badge>
+                                  ) : msg.userRole === 'to' ? (
+                                    <Badge variant="p2" className="rounded-sm">
+                                      主送
+                                    </Badge>
+                                  ) : null}
+                                  {collapsed > 0 ? (
+                                    <Tooltip>
+                                      <TooltipTrigger asChild>
+                                        <button
+                                          type="button"
+                                          onClick={() => openMailGroup(msg.messageGuid)}
+                                          className="cursor-pointer rounded-4xl"
+                                        >
+                                          <Badge variant="p2" className="type-widget-mono hover:opacity-85">
+                                            已合并 {collapsed} 条 · 明细
+                                          </Badge>
+                                        </button>
+                                      </TooltipTrigger>
+                                      <TooltipContent side="top">
+                                        共 {collapsed + 1} 封同源提醒，点击查看具体邮件标题列表
+                                      </TooltipContent>
+                                    </Tooltip>
                                   ) : null}
                                   {ddl ? (
                                     <Badge
@@ -749,16 +868,20 @@ export function OaWidgetApp() {
                                   ) : null}
                                 </div>
 
-                                {/* Row 2: Title & Origin */}
+                                {/* Row 2: Title & Origin (点击标题进入二级详情/历史邮件列表) */}
                                 <div className="flex flex-col gap-0.5">
                                   <Tooltip>
                                     <TooltipTrigger asChild>
-                                      <div className="type-widget-card-title line-clamp-2 text-foreground">
-                                        {msg.title}
-                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => openMailGroup(msg.messageGuid)}
+                                        className="w-full text-left type-widget-card-title line-clamp-2 text-foreground hover:text-signal-p2 transition-colors cursor-pointer"
+                                      >
+                                        {displayTitle}
+                                      </button>
                                     </TooltipTrigger>
                                     <TooltipContent side="top" align="start">
-                                      {msg.title}
+                                      {msg.title}（点击查看正文总结与明细）
                                     </TooltipContent>
                                   </Tooltip>
 

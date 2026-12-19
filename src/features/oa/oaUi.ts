@@ -9,6 +9,7 @@ export interface OaMessage {
   typeGuid: string;
   typeName: string;
   title: string;
+  groupTitle?: string;
   contentText: string;
   fromUser: string;
   sendTime: number;
@@ -27,7 +28,75 @@ export interface OaMessage {
   followupStatus?: string | null;
   collapsedCount?: number;
   collapsedGuids?: string[];
+  groupFirstSendTime?: number;
+  groupLastSendTime?: number;
   autoHandleCandidate?: string | null;
+  mailType?: string;
+  userRole?: string;
+  mentionedMe?: boolean;
+  labels?: string[];
+  feedbackCount?: number;
+  hasMailDetail?: boolean;
+}
+
+export interface OaMailPerson {
+  id: string;
+  name: string;
+}
+
+export interface OaMailFeedback {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorDept?: string;
+  time: string;
+  content: string;
+  mentions: OaMailPerson[];
+}
+
+export interface OaMailDetail {
+  messageGuid: string;
+  detailGuid: string;
+  toUsers: OaMailPerson[];
+  ccUsers: OaMailPerson[];
+  labels: string[];
+  attachments: string[];
+  fullBody: string;
+  feedbacks: OaMailFeedback[];
+  mailType: string;
+  userRole: string;
+  mentionedMe: boolean;
+  latestFeedbackAuthorId?: string;
+  latestFeedbackIsMe?: boolean;
+  latestFeedbackMentionsMe?: boolean;
+  latestFeedbackMentionsOther?: boolean;
+  fetchedAt: number;
+  error?: string;
+}
+
+export interface OaMailGroupItem {
+  messageGuid: string;
+  typeName: string;
+  title: string;
+  fromUser: string;
+  sendTime: number;
+  isRead: boolean;
+  linkUrl: string;
+  priority: string;
+  followupStatus: string;
+  actionSummary: string;
+}
+
+export interface OaMailGroupData {
+  primary: OaMessage;
+  mailDetail: OaMailDetail | null;
+  templateKey: string;
+  groupTitle: string;
+  isGrouped: boolean;
+  totalCount: number;
+  firstSendTime: number;
+  lastSendTime: number;
+  items: OaMailGroupItem[];
 }
 
 export interface OaRule {
@@ -126,6 +195,19 @@ export const CATEGORY_LABELS: Record<string, string> = {
 
 export function categoryLabel(category?: string | null): string {
   return CATEGORY_LABELS[String(category || '')] || String(category || '未分类');
+}
+
+export const MAIL_TYPE_LABELS: Record<string, string> = {
+  monitor: '运维监控',
+  rectify: '安全整改',
+  feedback: '邮件反馈',
+  collab: '项目协作',
+  work_remind: '工作提醒',
+  broadcast: '公告周报'
+};
+
+export function mailTypeLabel(mailType?: string | null): string {
+  return MAIL_TYPE_LABELS[String(mailType || '')] || '';
 }
 
 /** 主面板待办归纳视图的分类筛选（对应 OA 消息中心二级分类 typeName）。 */

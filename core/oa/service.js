@@ -11,12 +11,18 @@
  * - 状态机与反馈闭环：跟进状态、日程写入 oa_schedules、用户规则 CRUD、超期清理
  * - 持久化提醒调度（OaScheduler）与安全白名单自动办理（OaAutoHandler）
  */
-import { McpOaAdapter } from './adapter.js';
+import { McpOaAdapter, computeTemplateKey, normalizeGroupTitle } from './adapter.js';
 import { MockOaAdapter } from './mock-adapter.js';
 import { evaluateRules, PRIORITIES, RULE_KINDS } from './rules.js';
 import { aiTriage } from './triage.js';
 import { OaScheduler } from './scheduler.js';
 import { OaAutoHandler } from './auto-handler.js';
+import {
+  analyzeMailDetail,
+  classifyMailType,
+  isMailDetailUrl,
+  mailDetailFromRow
+} from './mail-detail.js';
 
 /** 距上次全量拉取超过该间隔时必须补一次全量。 */
 const FULL_SYNC_INTERVAL_MS = 15 * 60 * 1000;
@@ -362,7 +368,7 @@ export class OaService {
       for (const msg of messages) {
         if (!msg || !msg.messageGuid) continue;
         const existing = this.store.get(
-          'SELECT content_hash, is_read FROM oa_messages WHERE message_guid = ?',
+          'SELECT content_hash, is_read, template_key FROM oa_messages WHERE message_guid = ?',
           msg.messageGuid
         );
         if (!existing) {
@@ -392,7 +398,11 @@ export class OaService {
           inserted += 1;
           continue;
         }
-        if (existing.content_hash !== msg.contentHash || Number(existing.is_read) !== (msg.isRead ? 1 : 0)) {
+        if (
+          existing.content_hash !== msg.contentHash ||
+          Number(existing.is_read) !== (msg.isRead ? 1 : 0) ||
+          String(existing.template_key || '') !== String(msg.templateKey || '')
+        ) {
           this.store.run(
             `UPDATE oa_messages SET
               type_guid = ?, type_name = ?, title = ?, content_html = ?, content_text = ?,
@@ -481,9 +491,16 @@ export class OaService {
         v.action_summary AS actionSummary,
         v.confidence,
         v.source,
-        v.followup_status AS followupStatus
+        v.followup_status AS followupStatus,
+        d.mail_type AS mailType,
+        d.user_role AS userRole,
+        d.mentioned_me AS mentionedMe,
+        d.labels_json AS labelsJson,
+        d.feedbacks_json AS feedbacksJson,
+        d.fetched_at AS mailDetailFetchedAt
       FROM oa_messages m
       LEFT JOIN oa_verdicts v ON v.message_guid = m.message_guid
+      LEFT JOIN oa_mail_details d ON d.message_guid = m.message_guid
       ${whereSql}
       ORDER BY m.send_time DESC
       LIMIT ? OFFSET ?`,
@@ -494,7 +511,53 @@ export class OaService {
     const countRow = this.store.get(`SELECT COUNT(*) AS c FROM oa_messages m ${whereSql}`, ...params);
     const metaMap = this.readVerdictMeta();
     const mapped = rows.map((r) => {
-      const item = { ...r, isRead: Boolean(r.isRead) };
+      let labels = [];
+      let feedbackCount = 0;
+      try {
+        const parsedLabels = JSON.parse(String(r.labelsJson || '[]'));
+        if (Array.isArray(parsedLabels)) labels = parsedLabels;
+      } catch {
+        labels = [];
+      }
+      try {
+        const parsedFb = JSON.parse(String(r.feedbacksJson || '[]'));
+        if (Array.isArray(parsedFb)) feedbackCount = parsedFb.length;
+      } catch {
+        feedbackCount = 0;
+      }
+      const computedTemplateKey = r.templateKey || computeTemplateKey(r);
+      const effectiveMailType =
+        r.mailType || (/邮件/.test(String(r.typeName || '')) ? classifyMailType(r, { labels }) : '');
+      const item = {
+        messageGuid: r.messageGuid,
+        typeGuid: r.typeGuid,
+        typeName: r.typeName,
+        title: r.title,
+        groupTitle: normalizeGroupTitle(r.title),
+        contentText: r.contentText,
+        fromUser: r.fromUser,
+        sendTime: r.sendTime,
+        sendTimeRaw: r.sendTimeRaw,
+        isRead: Boolean(r.isRead),
+        linkUrl: r.linkUrl,
+        contentHash: r.contentHash,
+        templateKey: computedTemplateKey,
+        syncedAt: r.syncedAt,
+        priority: r.priority,
+        category: r.category,
+        reason: r.reason,
+        ddlAt: r.ddlAt,
+        actionSummary: r.actionSummary,
+        confidence: r.confidence,
+        source: r.source,
+        followupStatus: r.followupStatus,
+        mailType: effectiveMailType,
+        userRole: r.userRole || 'unknown',
+        mentionedMe: Boolean(r.mentionedMe),
+        labels,
+        feedbackCount,
+        hasMailDetail: Boolean(r.mailDetailFetchedAt)
+      };
       const meta = metaMap[r.messageGuid];
       if (meta && meta.autoHandleCandidate) item.autoHandleCandidate = meta.autoHandleCandidate;
       return item;
@@ -511,9 +574,20 @@ export class OaService {
           const primary = items[primaryIndexByTemplate.get(key)];
           primary.collapsedCount += 1;
           primary.collapsedGuids.push(row.messageGuid);
+          const ts = Number(row.sendTime || 0);
+          if (ts > 0 && (!primary.groupFirstSendTime || ts < primary.groupFirstSendTime)) {
+            primary.groupFirstSendTime = ts;
+          }
           continue;
         }
-        const item = { ...row, collapsedCount: 0, collapsedGuids: [] };
+        const ts = Number(row.sendTime || 0);
+        const item = {
+          ...row,
+          collapsedCount: 0,
+          collapsedGuids: [],
+          groupFirstSendTime: ts,
+          groupLastSendTime: ts
+        };
         if (groupable) primaryIndexByTemplate.set(key, items.length);
         items.push(item);
       }
@@ -691,6 +765,17 @@ export class OaService {
   }
 
   messageFromRow(row) {
+    let targetUserId = '';
+    let targetUserName = '';
+    if (row.raw_json) {
+      try {
+        const parsed = JSON.parse(String(row.raw_json));
+        targetUserId = String(parsed.targetuserid || parsed.targetUserId || '').trim();
+        targetUserName = String(parsed.targetusername || parsed.targetUserName || '').trim();
+      } catch {
+        /* ignore */
+      }
+    }
     return {
       messageGuid: row.message_guid,
       typeGuid: row.type_guid || '',
@@ -698,12 +783,306 @@ export class OaService {
       title: row.title || '',
       contentText: row.content_text || '',
       fromUser: row.from_user || '',
+      targetUserId,
+      targetUserName,
       sendTime: Number(row.send_time) || 0,
       isRead: Boolean(row.is_read),
       linkUrl: row.link_url || '',
       contentHash: row.content_hash || '',
       templateKey: row.template_key || ''
     };
+  }
+
+  /** 从消息行或本地历史消息推断当前用户的 OA userId 与姓名。 */
+  resolveCurrentUser(msg = null) {
+    let userId = String((msg && msg.targetUserId) || '').trim();
+    let userName = String((msg && msg.targetUserName) || '').trim();
+    if (!userId && !userName) {
+      const sample = this.store.get(
+        "SELECT raw_json FROM oa_messages WHERE raw_json LIKE '%targetuserid%' ORDER BY send_time DESC LIMIT 1"
+      );
+      if (sample && sample.raw_json) {
+        try {
+          const parsed = JSON.parse(String(sample.raw_json));
+          userId = String(parsed.targetuserid || parsed.targetUserId || '').trim();
+          userName = String(parsed.targetusername || parsed.targetUserName || '').trim();
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    return { userId, userName };
+  }
+
+  getMailDetail(messageGuid, me = null) {
+    const key = String(messageGuid || '').trim();
+    if (!key) return null;
+    const row = this.store.get('SELECT * FROM oa_mail_details WHERE message_guid = ?', key);
+    if (!row) return null;
+    return mailDetailFromRow(row, me || this.resolveCurrentUser());
+  }
+
+  saveMailDetail(detail) {
+    if (!detail || !detail.messageGuid) return null;
+    this.store.run(
+      `INSERT INTO oa_mail_details (
+        message_guid, detail_guid, to_users_json, cc_users_json, labels_json, attachments_json,
+        full_body, feedbacks_json, mail_type, user_role, mentioned_me,
+        latest_feedback_author_id, latest_feedback_mentions_me, latest_feedback_mentions_other,
+        fetched_at, error
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(message_guid) DO UPDATE SET
+        detail_guid = excluded.detail_guid,
+        to_users_json = excluded.to_users_json,
+        cc_users_json = excluded.cc_users_json,
+        labels_json = excluded.labels_json,
+        attachments_json = excluded.attachments_json,
+        full_body = excluded.full_body,
+        feedbacks_json = excluded.feedbacks_json,
+        mail_type = excluded.mail_type,
+        user_role = excluded.user_role,
+        mentioned_me = excluded.mentioned_me,
+        latest_feedback_author_id = excluded.latest_feedback_author_id,
+        latest_feedback_mentions_me = excluded.latest_feedback_mentions_me,
+        latest_feedback_mentions_other = excluded.latest_feedback_mentions_other,
+        fetched_at = excluded.fetched_at,
+        error = excluded.error`,
+      detail.messageGuid,
+      detail.detailGuid || '',
+      JSON.stringify(detail.toUsers || []),
+      JSON.stringify(detail.ccUsers || []),
+      JSON.stringify(detail.labels || []),
+      JSON.stringify(detail.attachments || []),
+      detail.fullBody || '',
+      JSON.stringify(detail.feedbacks || []),
+      detail.mailType || '',
+      detail.userRole || 'unknown',
+      detail.mentionedMe ? 1 : 0,
+      detail.latestFeedbackAuthorId || '',
+      detail.latestFeedbackMentionsMe ? 1 : 0,
+      detail.latestFeedbackMentionsOther ? 1 : 0,
+      Number(detail.fetchedAt) || this.now(),
+      detail.error || ''
+    );
+    return detail;
+  }
+
+  /**
+   * 抓取并缓存单封邮件的完整详情（主送/抄送/标签/正文/反馈及 @提及）。
+   * 已缓存且非 force 时直接复用缓存，不重复打开隐藏窗口。
+   */
+  async fetchAndCacheMailDetail(messageGuid, { force = false, retriage = true } = {}) {
+    const key = String(messageGuid || '').trim();
+    if (!key) throw new Error('缺少 messageGuid');
+    const row = this.store.get('SELECT * FROM oa_messages WHERE message_guid = ?', key);
+    if (!row) throw new Error('OA 消息不存在');
+    const msg = this.messageFromRow(row);
+    const me = this.resolveCurrentUser(msg);
+    const cached = this.getMailDetail(key, me);
+    if (cached && cached.fetchedAt > 0 && !cached.error && !force) {
+      return { ok: true, cached: true, detail: cached };
+    }
+    if (!isMailDetailUrl(msg.linkUrl)) {
+      return { ok: false, cached: false, error: '该消息不是邮件详情页链接，不支持深度解析', detail: cached };
+    }
+    const ad = this.adapter();
+    if (!ad || typeof ad.fetchMailDetail !== 'function') {
+      return { ok: false, cached: false, error: '当前适配器不支持邮件深度解析', detail: cached };
+    }
+    const raw = await ad.fetchMailDetail(msg.linkUrl);
+    if (!raw || raw.ok === false) {
+      const errMsg = (raw && raw.error) || '读取邮件详情失败';
+      return { ok: false, cached: false, error: errMsg, detail: cached };
+    }
+    const detail = analyzeMailDetail({ ...raw, fetchedAt: this.now() }, msg, me);
+    this.saveMailDetail(detail);
+    this.store.run(
+      'UPDATE oa_messages SET is_read = 1, updated_at = ? WHERE message_guid = ?',
+      this.now(),
+      key
+    );
+    msg.isRead = true;
+
+    let verdict = null;
+    if (retriage) {
+      const now = this.now();
+      const rules = this.loadRules();
+      const evaluation = evaluateRules(msg, { config: this.config, rules, now, mailDetail: detail });
+      verdict = evaluation.verdict;
+      if (evaluation.needsAi) {
+        const aiVerdict = await aiTriage({
+          message: msg,
+          l1: verdict,
+          mustKeep: evaluation.mustKeep,
+          llm: this.llm,
+          config: this.config,
+          mailDetail: detail,
+          currentUser: me,
+          logger: this.logger,
+          now
+        });
+        if (aiVerdict) verdict = aiVerdict;
+      }
+      if (evaluation.autoHandleCandidate && !verdict.autoHandleCandidate) {
+        verdict = { ...verdict, autoHandleCandidate: evaluation.autoHandleCandidate };
+      }
+      this.persistVerdict(verdict, { force: true, now, contentHash: msg.contentHash });
+    }
+    try {
+      this.emit('oa:updated', { reason: retriage ? 'mail_detail_fetched' : 'mail_marked_read', messageGuid: key });
+    } catch {
+      /* ignore */
+    }
+    return { ok: true, cached: false, detail, verdict };
+  }
+
+  /**
+   * 获取指定消息的聚合明细与邮件深度解析详情（用于小工具/主面板下钻二级页面）。
+   */
+  getMessageGroup(messageGuid) {
+    const key = String(messageGuid || '').trim();
+    if (!key) throw new Error('缺少 messageGuid');
+    const row = this.store.get(
+      `SELECT m.*, v.priority, v.category, v.reason, v.ddl_at AS ddlAt,
+              v.action_summary AS actionSummary, v.confidence, v.source,
+              v.followup_status AS followupStatus
+       FROM oa_messages m
+       LEFT JOIN oa_verdicts v ON v.message_guid = m.message_guid
+       WHERE m.message_guid = ?`,
+      key
+    );
+    if (!row) throw new Error('OA 消息不存在');
+    const msg = this.messageFromRow(row);
+    const me = this.resolveCurrentUser(msg);
+    const detail = this.getMailDetail(key, me);
+    const effectiveTemplateKey = msg.templateKey || computeTemplateKey(msg);
+    const primary = {
+      ...msg,
+      groupTitle: normalizeGroupTitle(msg.title),
+      templateKey: effectiveTemplateKey,
+      priority: row.priority || 'P2',
+      category: row.category || '',
+      reason: row.reason || '',
+      ddlAt: Number(row.ddlAt) || 0,
+      actionSummary: row.actionSummary || '',
+      confidence: Number(row.confidence) || 0,
+      source: row.source || 'rule',
+      followupStatus: row.followupStatus || 'new',
+      mailType: (detail && detail.mailType) || classifyMailType(msg, detail),
+      userRole: (detail && detail.userRole) || 'unknown',
+      mentionedMe: Boolean(detail && detail.mentionedMe),
+      labels: (detail && detail.labels) || [],
+      hasMailDetail: Boolean(detail && detail.fetchedAt)
+    };
+    const groupable = Boolean(effectiveTemplateKey) && isSystemBotOrAlarmRow(primary);
+    let groupRows = [row];
+    if (groupable) {
+      const matched = this.store.all(
+        `SELECT m.*, v.priority, v.category, v.reason, v.ddl_at AS ddlAt,
+                v.action_summary AS actionSummary, v.followup_status AS followupStatus
+         FROM oa_messages m
+         LEFT JOIN oa_verdicts v ON v.message_guid = m.message_guid
+         WHERE m.template_key = ?
+         ORDER BY m.send_time DESC
+         LIMIT 100`,
+        effectiveTemplateKey
+      );
+      if (matched.length) groupRows = matched;
+    }
+    const items = groupRows.map((r) => ({
+      messageGuid: r.message_guid,
+      typeName: r.type_name || '',
+      title: r.title || '',
+      fromUser: r.from_user || '',
+      sendTime: Number(r.send_time) || 0,
+      isRead: Boolean(r.is_read),
+      linkUrl: r.link_url || '',
+      priority: r.priority || 'P2',
+      followupStatus: r.followupStatus || 'new',
+      actionSummary: r.actionSummary || ''
+    }));
+    const times = items.map((i) => i.sendTime).filter((t) => t > 0);
+    const firstSendTime = times.length ? Math.min(...times) : primary.sendTime;
+    const lastSendTime = times.length ? Math.max(...times) : primary.sendTime;
+    return {
+      primary,
+      mailDetail: detail,
+      templateKey: effectiveTemplateKey,
+      groupTitle: primary.groupTitle,
+      isGrouped: items.length > 1,
+      totalCount: items.length,
+      firstSendTime,
+      lastSendTime,
+      items
+    };
+  }
+
+  /** 对同一聚合模板整组执行操作：done / ignored / mute_template。 */
+  updateGroupVerdict({ messageGuid = '', templateKey = '', action = '' } = {}) {
+    const act = String(action || '').trim();
+    if (!['done', 'ignored', 'mute_template'].includes(act)) {
+      throw new Error(`不支持的整组操作：${act || '空'}`);
+    }
+    let tk = String(templateKey || '').trim();
+    let baseTitle = '';
+    if (!tk && messageGuid) {
+      const row = this.store.get('SELECT template_key, title FROM oa_messages WHERE message_guid = ?', String(messageGuid));
+      if (row) {
+        tk = String(row.template_key || '').trim();
+        baseTitle = normalizeGroupTitle(row.title || '');
+      }
+    }
+    if (!tk) throw new Error('缺少 templateKey 或 messageGuid');
+
+    if (act === 'mute_template') {
+      const rule = this.saveRule({
+        kind: 'template_mute',
+        pattern: tk,
+        targetPriority: 'filtered',
+        note: baseTitle ? `静音监控模板：${baseTitle.slice(0, 40)}` : '静音同源重复监控模板'
+      });
+      return { ok: true, action: act, templateKey: tk, rule };
+    }
+
+    const now = this.now();
+    const rows = this.store.all('SELECT message_guid FROM oa_messages WHERE template_key = ?', tk);
+    const guids = rows.map((r) => String(r.message_guid || '')).filter(Boolean);
+    if (!guids.length && messageGuid) guids.push(String(messageGuid));
+    const schedStatus = act === 'done' ? 'done' : 'cancelled';
+    this.store.transaction(() => {
+      for (const guid of guids) {
+        const exists = this.store.get('SELECT message_guid FROM oa_verdicts WHERE message_guid = ?', guid);
+        if (exists) {
+          this.store.run(
+            'UPDATE oa_verdicts SET followup_status = ?, updated_at = ? WHERE message_guid = ?',
+            act,
+            now,
+            guid
+          );
+        } else {
+          this.store.run(
+            `INSERT INTO oa_verdicts (message_guid, priority, category, reason, followup_status, merged_key, analyzed_at, updated_at)
+             VALUES (?, 'P2', 'mail', '整组快捷处理', ?, ?, ?, ?)`,
+            guid,
+            act,
+            tk,
+            now,
+            now
+          );
+        }
+        this.store.run(
+          "UPDATE oa_schedules SET status = ? WHERE message_guid = ? AND status = 'pending'",
+          schedStatus,
+          guid
+        );
+      }
+    });
+    try {
+      this.emit('oa:updated', { reason: 'group_updated', action: act, templateKey: tk, updated: guids.length });
+    } catch {
+      /* ignore */
+    }
+    return { ok: true, action: act, templateKey: tk, updated: guids.length };
   }
 
   verdictFromRow(row) {
@@ -731,22 +1110,62 @@ export class OaService {
     return this.readJsonSetting('oaVerdictHashes', {});
   }
 
-  /** 待研判消息：未研判或 content_hash 与已缓存研判不一致。 */
+  /**
+   * 待研判消息：
+   * 1) 未研判或 content_hash 与已缓存研判不一致；
+   * 2) 开启邮件深度解析后，尚无 oa_mail_details 缓存的未读邮件（未手动 done/ignored；
+   *    同源重复监控模板仅补抓最新 1 封，避免重复开窗）。
+   */
   pendingMessages({ limit = 50, force = false } = {}) {
     const rows = this.store.all(
       `SELECT m.message_guid, m.type_guid, m.type_name, m.title, m.content_text, m.from_user,
-              m.send_time, m.is_read, m.link_url, m.content_hash, m.template_key,
-              v.message_guid AS verdict_guid
+              m.send_time, m.is_read, m.link_url, m.content_hash, m.template_key, m.raw_json,
+              v.message_guid AS verdict_guid,
+              v.followup_status AS verdict_status,
+              d.fetched_at AS detail_fetched_at
        FROM oa_messages m
        LEFT JOIN oa_verdicts v ON v.message_guid = m.message_guid
+       LEFT JOIN oa_mail_details d ON d.message_guid = m.message_guid
        ORDER BY m.send_time DESC`
     );
     const hashes = this.readVerdictHashes();
+    const ad = this.adapter();
+    const deepFetchReady =
+      Boolean(this.config && this.config.oaMailDeepFetchEnabled !== false) &&
+      Boolean(ad && typeof ad.fetchMailDetail === 'function');
+    const seenMonitorTemplates = new Set();
     const pending = [];
     for (const row of rows) {
+      const msg = this.messageFromRow(row);
+      const isMonitor = isSystemBotOrAlarmRow(msg);
+      const tk = msg.templateKey || (isMonitor ? computeTemplateKey(msg) : '');
+      const hasDetail = Boolean(Number(row.detail_fetched_at) > 0);
+      if (isMonitor && tk && hasDetail) {
+        seenMonitorTemplates.add(tk);
+      }
+
       const changed = !row.verdict_guid || hashes[row.message_guid] !== row.content_hash;
-      if (!force && !changed) continue;
-      pending.push(this.messageFromRow(row));
+      let needsDetailBackfill = false;
+      if (
+        !changed &&
+        deepFetchReady &&
+        !hasDetail &&
+        !msg.isRead &&
+        isMailDetailUrl(msg.linkUrl) &&
+        !['done', 'ignored'].includes(String(row.verdict_status || ''))
+      ) {
+        if (isMonitor && tk) {
+          if (!seenMonitorTemplates.has(tk)) {
+            seenMonitorTemplates.add(tk);
+            needsDetailBackfill = true;
+          }
+        } else {
+          needsDetailBackfill = true;
+        }
+      }
+
+      if (!force && !changed && !needsDetailBackfill) continue;
+      pending.push(msg);
       if (pending.length >= limit) break;
     }
     return pending;
@@ -885,8 +1304,63 @@ export class OaService {
       const items = [];
       let aiCalls = 0;
       let fallback = 0;
+      let mailDetailsFetched = 0;
+      const deepFetchEnabled = this.config && this.config.oaMailDeepFetchEnabled !== false;
+      const deepFetchLimit = Math.min(Math.max(Number((this.config && this.config.oaMailDeepFetchLimit) || 15), 1), 50);
+      const ad = this.adapter();
+      const canFetchMailDetail = deepFetchEnabled && ad && typeof ad.fetchMailDetail === 'function';
+      // 同一轮研判中，同源重复监控模板只抓取最新 1 封邮件详情，避免对一天 4 封重复告警反复开隐藏窗口
+      const fetchedMonitorTemplates = new Set();
+
       for (const msg of candidates) {
-        const evaluation = evaluateRules(msg, { config: this.config, rules, now });
+        const me = this.resolveCurrentUser(msg);
+        let mailDetail = this.getMailDetail(msg.messageGuid, me);
+        const isMailUrl = isMailDetailUrl(msg.linkUrl);
+        if (
+          canFetchMailDetail &&
+          isMailUrl &&
+          (!mailDetail || !mailDetail.fetchedAt) &&
+          mailDetailsFetched < deepFetchLimit
+        ) {
+          const isGroupableMonitor = isSystemBotOrAlarmRow(msg);
+          const tk = msg.templateKey || computeTemplateKey(msg);
+          if (isGroupableMonitor && tk && fetchedMonitorTemplates.has(tk)) {
+            // 同组较旧的重复监控邮件无需再开窗口，直接复用规则折叠
+          } else {
+            try {
+              const rawDetail = await ad.fetchMailDetail(msg.linkUrl);
+              if (rawDetail && rawDetail.ok !== false) {
+                mailDetail = analyzeMailDetail({ ...rawDetail, fetchedAt: this.now() }, msg, me);
+                this.saveMailDetail(mailDetail);
+                // 后台已真实加载邮件详情页（OA 服务端会标已读），同步更新本地 is_read
+                this.store.run(
+                  'UPDATE oa_messages SET is_read = 1, updated_at = ? WHERE message_guid = ?',
+                  this.now(),
+                  msg.messageGuid
+                );
+                msg.isRead = true;
+                mailDetailsFetched += 1;
+                if (isGroupableMonitor && tk) fetchedMonitorTemplates.add(tk);
+              } else {
+                const errText = String((rawDetail && rawDetail.error) || '读取邮件详情失败');
+                this.saveMailDetail(
+                  analyzeMailDetail({ error: errText, fetchedAt: this.now() }, msg, me)
+                );
+                this.logger.warn(`OA 邮件深度解析失败（${msg.messageGuid}）：${errText}`);
+              }
+            } catch (err) {
+              const errText = err instanceof Error ? err.message : String(err);
+              this.saveMailDetail(
+                analyzeMailDetail({ error: errText, fetchedAt: this.now() }, msg, me)
+              );
+              this.logger.warn(
+                `OA 邮件深度解析失败（${msg.messageGuid}），降级使用消息列表摘要：${errText}`
+              );
+            }
+          }
+        }
+
+        const evaluation = evaluateRules(msg, { config: this.config, rules, now, mailDetail });
         let verdict = evaluation.verdict;
         if (evaluation.needsAi) {
           const aiVerdict = await aiTriage({
@@ -895,6 +1369,8 @@ export class OaService {
             mustKeep: evaluation.mustKeep,
             llm: this.llm,
             config: this.config,
+            mailDetail,
+            currentUser: me,
             logger: this.logger,
             now
           });
@@ -913,8 +1389,13 @@ export class OaService {
       }
       if (items.length) {
         this.writeSetting('oaVerdictHashes', JSON.stringify(hashMap));
+        try {
+          this.emit('oa:updated', { reason: 'triage_completed', processed: items.length, mailDetailsFetched });
+        } catch {
+          /* ignore */
+        }
       }
-      return { skipped: false, processed: items.length, aiCalls, fallback, items };
+      return { skipped: false, processed: items.length, aiCalls, fallback, mailDetailsFetched, items };
     } finally {
       this.triaging = false;
     }
@@ -1049,6 +1530,11 @@ export class OaService {
         now,
         { rebuild: true }
       );
+    }
+    try {
+      this.emit('oa:updated', { reason: 'followup_updated', messageGuid, action, priority, followupStatus });
+    } catch {
+      /* ignore */
     }
     return { ok: true, verdict: this.verdictFromRow(updatedRow), rule };
   }
@@ -1217,12 +1703,19 @@ export class OaService {
   }
 }
 
-/** 系统机器人或告警类消息才参与同源模板折叠。 */
+/** 系统机器人、告警类、运维监控类、安全巡检、源码扫描及每日工作提醒消息均参与同源模板折叠。 */
 function isSystemBotOrAlarmRow(row) {
   const typeName = String((row && row.typeName) || '');
   const fromUser = String((row && row.fromUser) || '');
+  const title = String((row && row.title) || '');
+  const mailType = String((row && row.mailType) || '');
+  const labels = Array.isArray(row && row.labels) ? row.labels.join(' ') : '';
   return (
+    mailType === 'monitor' ||
+    mailType === 'work_remind' ||
+    /运维监控/.test(labels) ||
     /告警|报警|监控|呼叫/.test(typeName) ||
-    /系统机器人|监控平台|监控系统|运维监控|告警平台|机器人/.test(fromUser)
+    /系统机器人|监控平台|监控系统|运维监控|告警平台|机器人/.test(fromUser) ||
+    /运维监控|系统检测-运维监控|安全巡检-运维监控|源码扫描结果通知|【工作提醒】|日待完成工作/.test(title)
   );
 }

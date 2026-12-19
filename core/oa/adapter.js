@@ -53,12 +53,28 @@ export function computeContentHash(msg) {
 }
 
 /**
- * 计算模板指纹：用于把"系统机器人"每日重复发送的运维/任务异常播报折叠为一组。
- * 将日期、时间、IP、数字序列替换为占位符后取哈希。
+ * 去除标题中的变动日期/时间戳后缀，用于聚合展示干净的规范标题。
+ * 例如：「【系统检测-运维监控类】内存/CPU不足重大异常提醒(2026-12-17 20:15:01)」
+ *   → 「【系统检测-运维监控类】内存/CPU不足重大异常提醒」
+ */
+export function normalizeGroupTitle(title) {
+  let out = String(title || '').replace(/\s+/g, ' ').trim();
+  if (!out) return '';
+  // 去掉括号内的日期时间或“每周安全巡检2026年12月17日”
+  out = out.replace(/[（(][^()（）]*\d{4}[-/年]\d{1,2}[-/月]\d{1,2}[^()（）]*[）)]/g, '');
+  // 去掉“集成开发平台_2026-12-18 04:59:48_源码扫描结果通知”中的日期时间片段
+  out = out.replace(/[_-]?\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?(?:\s*\d{1,2}:\d{2}(?::\d{2})?)?[_-]?/g, ' ');
+  return out.replace(/\s{2,}/g, ' ').replace(/[-_·:\s]+$/, '').trim() || String(title || '').trim();
+}
+
+/**
+ * 计算模板指纹：用于把"系统机器人"/运维监控/安全巡检/源码扫描/每日工作提醒等重复播报折叠为一组。
+ * 将括号日期、日期、时间、IP、数字序列替换为占位符后取哈希。
  */
 export function computeTemplateKey(msg) {
   const from = String(msg.fromUser || '').trim();
-  const base = String(msg.title || msg.contentText || '').slice(0, 120);
+  const cleanTitle = normalizeGroupTitle(msg.title || '');
+  const base = (cleanTitle || String(msg.contentText || '')).slice(0, 120);
   if (!base) return '';
   const normalized = base
     .replace(/\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?/g, '<DATE>')
@@ -67,7 +83,11 @@ export function computeTemplateKey(msg) {
     .replace(/\d+/g, '<N>')
     .replace(/\s+/g, ' ')
     .trim();
-  return `${msg.typeName || 'other'}:${from}:${createHash('sha1').update(normalized).digest('hex').slice(0, 12)}`;
+  const isMonitorOrDaily =
+    /运维监控|系统检测|安全巡检|源码扫描|工作提醒|系统机器人|监控平台/.test(`${cleanTitle} ${from}`);
+  // 运维监控/每日工作提醒按归类后的主题聚合，不因发件人展示差异拆散
+  const bucket = isMonitorOrDaily ? 'monitor' : from;
+  return `${msg.typeName || 'other'}:${bucket}:${createHash('sha1').update(normalized).digest('hex').slice(0, 12)}`;
 }
 
 /** 将 OA 原始条目归一化为统一模型。 */
@@ -89,6 +109,8 @@ export function normalizeOaMessage(raw, typeMap = new Map()) {
     Number(raw.status) === 1 ||
     Boolean(raw.isRead);
   const linkUrl = String(raw.linkurl || raw.linkUrl || raw.url || '').trim();
+  const targetUserId = String(raw.targetuserid || raw.targetUserId || '').trim();
+  const targetUserName = String(raw.targetusername || raw.targetUserName || '').trim();
 
   const normalized = {
     messageGuid: guid,
@@ -98,6 +120,8 @@ export function normalizeOaMessage(raw, typeMap = new Map()) {
     contentHtml,
     contentText,
     fromUser,
+    targetUserId,
+    targetUserName,
     sendTime,
     sendTimeRaw,
     isRead,
@@ -138,6 +162,7 @@ export class McpOaAdapter {
         ok: missing.length === 0,
         mode: this.mode,
         patched: missing.length === 0,
+        supportsMailDetail: names.has('fetch_oa_mail_detail'),
         missingTools: missing,
         error: missing.length ? `EpointMsg 客户端尚未升级 OA MCP 补丁（缺少：${missing.join(', ')}）` : ''
       };
@@ -195,5 +220,12 @@ export class McpOaAdapter {
       throw new Error('仅允许对 http/https 任务页执行自动接收确认');
     }
     return this.bridge.executeOaTaskConfirm(String(url), { dryRun: Boolean(dryRun) });
+  }
+
+  async fetchMailDetail(url) {
+    if (!url || !/^https?:\/\//i.test(String(url))) {
+      throw new Error('仅允许对 http/https 邮件详情页执行深度解析');
+    }
+    return this.bridge.fetchOaMailDetail(String(url));
   }
 }

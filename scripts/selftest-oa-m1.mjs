@@ -22,13 +22,13 @@ const workDir = mkdtempSync(join(tmpdir(), 'epcp-oa-m1-'));
 const dbFile = join(workDir, 'panel.db');
 
 try {
-  // 1. DB v7 迁移
+  // 1. DB v8 迁移
   const store = await openStore(dbFile);
-  assert.equal(SCHEMA_VERSION, 7, 'SCHEMA_VERSION 应升级为 7');
+  assert.equal(SCHEMA_VERSION, 8, 'SCHEMA_VERSION 应升级为 8');
   const tables = new Set(
     store.all("SELECT name FROM sqlite_master WHERE type = 'table'").map((r) => r.name)
   );
-  for (const name of ['oa_messages', 'oa_verdicts', 'oa_rules', 'oa_schedules', 'oa_auto_logs']) {
+  for (const name of ['oa_messages', 'oa_verdicts', 'oa_rules', 'oa_schedules', 'oa_auto_logs', 'oa_mail_details']) {
     assert.ok(tables.has(name), `缺少数据表 ${name}`);
   }
 

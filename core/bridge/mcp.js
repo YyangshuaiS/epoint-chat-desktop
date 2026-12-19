@@ -162,6 +162,11 @@ export class McpBridge {
   async executeOaTaskConfirm(url, { dryRun = false } = {}) {
     return this.callTool('execute_oa_task_confirm', { url, dryRun: Boolean(dryRun) }, 35000);
   }
+
+  /** OA 邮件深度解析：在客户端隐藏静音窗口中加载邮件详情页，提取主送/抄送/标签/正文/反馈与 @提及。 */
+  async fetchOaMailDetail(url) {
+    return this.callTool('fetch_oa_mail_detail', { url }, 35000);
+  }
 }
 
 /** 从各种可能的包裹形态里取出数组。 */

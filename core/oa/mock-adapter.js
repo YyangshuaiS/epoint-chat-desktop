@@ -165,7 +165,7 @@ export class MockOaAdapter {
   }
 
   async capabilities() {
-    return { ok: true, mode: this.mode, patched: true, missingTools: [], error: '' };
+    return { ok: true, mode: this.mode, patched: true, supportsMailDetail: true, missingTools: [], error: '' };
   }
 
   async listTypes() {
@@ -211,6 +211,44 @@ export class MockOaAdapter {
       clicked: dryRun ? [] : ['#sjstar span[data-index="4"]', '#btnReceive'],
       receipt: dryRun ? '' : '接收成功',
       reason: dryRun ? 'mock dry-run 探测通过' : 'mock 自动接收确认成功（设计评分 5 星 → 点击接收确认 → 接收成功）'
+    };
+  }
+
+  async fetchMailDetail(url) {
+    if (!url || !/^https?:\/\//i.test(String(url))) {
+      throw new Error('仅允许对 http/https 邮件详情页执行深度解析');
+    }
+    const hit = this.fixtures.find((f) => String(f.linkurl || '') === String(url));
+    if (hit && hit._mockDetail) {
+      return { ok: true, ...hit._mockDetail };
+    }
+    const title = String((hit && hit.title) || '');
+    const body = String((hit && hit.messagecontent) || '').replace(/<[^>]+>/g, '').trim();
+    const isMonitor = /运维监控|系统检测|安全巡检|源码扫描/.test(title);
+    const isFeedback = String((hit && hit.typeName) || '') === '邮件反馈';
+    return {
+      ok: true,
+      pageTitle: title,
+      fromUser: { id: 'mock-from-1', name: String((hit && hit.fromusername) || '发件人') },
+      sendTimeText: String((hit && hit.sendtime) || ''),
+      toUsers: [{ id: 'mock-me', name: '演示用户' }],
+      ccUsers: [],
+      labels: isMonitor ? ['运维监控'] : [],
+      attachments: [],
+      fullBodyText: body,
+      feedbacks: isFeedback
+        ? [
+            {
+              id: 'mock-fb-1',
+              authorId: 'mock-from-1',
+              authorName: String((hit && hit.fromusername) || '同事A'),
+              authorDept: '研发部',
+              time: String((hit && hit.sendtime) || ''),
+              content: body,
+              mentions: /确认|测试/.test(body) ? [{ id: 'mock-me', name: '演示用户' }] : []
+            }
+          ]
+        : []
     };
   }
 }

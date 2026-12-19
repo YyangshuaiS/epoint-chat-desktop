@@ -742,6 +742,28 @@ export function createApi(deps) {
         status: String((args && args.status) || ''),
         mode: String((args && args.mode) || '')
       });
+    },
+
+    async oaGetMailGroup(args) {
+      if (!oa) throw new Error('OA 模块未初始化');
+      return oa.getMessageGroup(String((args && (args.messageGuid || args.guid || args.id)) || ''));
+    },
+
+    async oaFetchMailDetail(args) {
+      if (!oa) throw new Error('OA 模块未初始化');
+      return oa.fetchAndCacheMailDetail(
+        String((args && (args.messageGuid || args.guid || args.id)) || ''),
+        { force: Boolean(args && args.force), retriage: args?.retriage !== false }
+      );
+    },
+
+    async oaUpdateGroupVerdict(args) {
+      if (!oa) throw new Error('OA 模块未初始化');
+      return oa.updateGroupVerdict({
+        messageGuid: String((args && args.messageGuid) || ''),
+        templateKey: String((args && args.templateKey) || ''),
+        action: String((args && args.action) || '')
+      });
     }
   };
 

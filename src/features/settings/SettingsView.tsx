@@ -517,6 +517,40 @@ export function SettingsView() {
           </label>
         </div>
 
+        <div className="grid grid-cols-2 gap-3">
+          <label
+            className="flex items-center justify-between gap-2 p-2.5 rounded-lg border cursor-pointer"
+            style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+          >
+            <div>
+              <div className="text-[12px] font-medium">启用邮件深度解析（正文 / 主送抄送 / 反馈@我）</div>
+              <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                oaMailDeepFetchEnabled · 后台静音读取完整正文与反馈（读取后 OA 邮件会变为已读，每封仅读一次）
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={values.oaMailDeepFetchEnabled !== false}
+              onChange={(e) => setValues((v) => ({ ...v, oaMailDeepFetchEnabled: e.target.checked }))}
+              className="w-4 h-4 accent-[var(--brand)] cursor-pointer shrink-0"
+            />
+          </label>
+          <div className="p-2.5 rounded-lg border" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+            <label className="block text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>
+              单轮邮件深度解析上限（oaMailDeepFetchLimit）
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={50}
+              value={values.oaMailDeepFetchLimit ?? 15}
+              onChange={(e) => setValues((v) => ({ ...v, oaMailDeepFetchLimit: Number(e.target.value) }))}
+              className="w-full h-8 px-2.5 rounded-md border text-[12px]"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            />
+          </div>
+        </div>
+
         <div className="p-3 rounded-lg border space-y-2.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
           <div className="flex items-center justify-between gap-2">
             <div className="text-[12.5px] font-medium">勿扰时段（oaDndEnabled / oaDndStart / oaDndEnd）</div>

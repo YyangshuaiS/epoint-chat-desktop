@@ -144,6 +144,10 @@ export const DEFAULT_CONFIG = {
   oaPollIntervalSec: 120,
   /** 送交 AI 前基础脱敏（手机号/身份证号，默认开）。 */
   oaMaskSensitive: true,
+  /** 邮件深度解析开关（方案 B：后台静音读取邮件详情页正文、主送/抄送、标签与反馈 @提及，默认开）。 */
+  oaMailDeepFetchEnabled: true,
+  /** 单轮同步/研判最多深度解析的邮件封数（默认 15，防止瞬间开启过多隐藏窗口）。 */
+  oaMailDeepFetchLimit: 15,
   /** 自动办理总开关（默认关，且高风险流程硬编码拒绝）。 */
   oaAutoHandleEnabled: false,
   /** 自动办理 dry-run 模式（默认开：只记录命中与审计日志，不真实提交）。 */
@@ -289,6 +293,10 @@ export const CONFIG_FIELDS = [
   { key: 'oaPollIntervalSec', group: 'oa', label: 'OA 消息轮询间隔（秒）', type: 'number', min: 30, max: 3600 },
   { key: 'oaMaskSensitive', group: 'oa', label: 'AI 研判前基础脱敏', type: 'boolean',
     help: '发送邮件摘要给模型前对手机号/身份证号进行脱敏' },
+  { key: 'oaMailDeepFetchEnabled', group: 'oa', label: '启用邮件深度解析（正文 / 主送抄送 / 反馈@我）', type: 'boolean',
+    help: '开启后后台静音读取邮件详情页完整正文、主送/抄送人、邮件标签与反馈区 @提及，精准区分抄送与重复监控邮件（读取后 OA 邮件将变为已读）' },
+  { key: 'oaMailDeepFetchLimit', group: 'oa', label: '单轮邮件深度解析上限', type: 'number', min: 1, max: 50,
+    help: '每次同步研判最多抓取的新邮件详情数量（已缓存邮件不会重复抓取）' },
   { key: 'oaAutoHandleEnabled', group: 'oa', label: '启用安全白名单自动办理', type: 'boolean',
     help: '默认关闭；严禁对审批、资金、人事、发文等高风险流程启用' },
   { key: 'oaAutoHandleDryRun', group: 'oa', label: '自动办理仅演练（Dry-Run）', type: 'boolean',

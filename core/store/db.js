@@ -196,6 +196,10 @@ const MIGRATIONS = [
   {
     version: 7,
     apply: migrateV7
+  },
+  {
+    version: 8,
+    apply: migrateV8
   }
 ];
 
@@ -644,6 +648,36 @@ function migrateV7(store) {
       );
       CREATE INDEX IF NOT EXISTS idx_oa_auto_time ON oa_auto_logs(created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_oa_auto_msg ON oa_auto_logs(message_guid);
+    `);
+  });
+}
+
+/**
+ * v8 —— OA 邮件深度解析缓存表（方案 B：主送/抄送/标签/完整正文/反馈列表与 @提及）。
+ */
+function migrateV8(store) {
+  store.transaction(() => {
+    store.exec(`
+      CREATE TABLE IF NOT EXISTS oa_mail_details (
+        message_guid TEXT PRIMARY KEY,
+        detail_guid TEXT DEFAULT '',
+        to_users_json TEXT DEFAULT '[]',
+        cc_users_json TEXT DEFAULT '[]',
+        labels_json TEXT DEFAULT '[]',
+        attachments_json TEXT DEFAULT '[]',
+        full_body TEXT DEFAULT '',
+        feedbacks_json TEXT DEFAULT '[]',
+        mail_type TEXT DEFAULT '',
+        user_role TEXT DEFAULT 'unknown',
+        mentioned_me INTEGER DEFAULT 0,
+        latest_feedback_author_id TEXT DEFAULT '',
+        latest_feedback_mentions_me INTEGER DEFAULT 0,
+        latest_feedback_mentions_other INTEGER DEFAULT 0,
+        fetched_at INTEGER DEFAULT 0,
+        error TEXT DEFAULT ''
+      );
+      CREATE INDEX IF NOT EXISTS idx_oa_mail_detail_guid ON oa_mail_details(detail_guid);
+      CREATE INDEX IF NOT EXISTS idx_oa_mail_detail_type ON oa_mail_details(mail_type, user_role);
     `);
   });
 }

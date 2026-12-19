@@ -16,6 +16,10 @@ export const MIN_VISIBLE_WIDTH = 96;
 export const MIN_VISIBLE_HEIGHT = 48;
 /** 默认停靠到主屏右上角时与工作区边缘留出的间距。 */
 export const TOP_RIGHT_MARGIN = 16;
+/** 贴边（dock）模式收起后，鼠标靠近屏幕停靠边缘触发自动弹出的热区宽度（DIP px）。 */
+export const DOCK_EDGE_TRIGGER_PX = 8;
+/** 贴边（dock）模式展开后，判定鼠标仍在窗口内的外扩容差（DIP px），避免边缘抖动误收起。 */
+export const DOCK_LEAVE_PADDING_PX = 20;
 
 const FALLBACK_WORK_AREA = Object.freeze({ x: 0, y: 0, width: 1280, height: 720 });
 
@@ -188,12 +192,10 @@ export function resolveWidgetBounds(saved, displays, options = {}) {
 }
 
 /**
- * 贴边（dock）模式边界：贴靠目标显示器的左/右边缘。
- * 未显式指定 edge 时，按上次保存的 x 位于显示器左半区还是右半区推断（默认右侧）。
- *
- * @returns {{ x: number, y: number, width: number, height: number, edge: 'left'|'right' }}
+ * 解析贴边（dock）模式对应的目标显示器工作区。
+ * 越界时自动回退到主屏工作区。
  */
-export function resolveDockBounds(saved, displays, options = {}) {
+export function resolveDockWorkArea(saved, displays, options = {}) {
   const areas = normalizeWorkAreas(displays);
   const primary = getPrimaryWorkArea(displays, options && options.primaryWorkArea);
   const base = resolveWidgetBounds(saved, displays, options);
@@ -207,12 +209,66 @@ export function resolveDockBounds(saved, displays, options = {}) {
       target = area;
     }
   }
+  return target;
+}
+
+/**
+ * 贴边（dock）模式边界：贴靠目标显示器的左/右边缘。
+ * 未显式指定 edge 时，按窗口水平中心位于显示器左半区还是右半区推断（默认右侧）。
+ * 可选传入 options.anchorY（光标纵坐标）：当光标在长屏/竖屏侧边唤醒且落在当前窗口纵向区间外时，
+ * 自动将窗口纵向对齐到光标附近并收敛进目标显示器工作区，避免弹出位置远离鼠标或误收起。
+ *
+ * @returns {{ x: number, y: number, width: number, height: number, edge: 'left'|'right' }}
+ */
+export function resolveDockBounds(saved, displays, options = {}) {
+  const base = resolveWidgetBounds(saved, displays, options);
+  const target = resolveDockWorkArea(saved, displays, options);
   let edge = options && options.edge === 'left' ? 'left' : options && options.edge === 'right' ? 'right' : '';
   if (!edge) {
-    const savedX = saved && typeof saved === 'object' ? Number(saved.x) : NaN;
-    edge = Number.isFinite(savedX) && savedX < target.x + target.width / 2 ? 'left' : 'right';
+    const centerX = base.x + base.width / 2;
+    edge = centerX < target.x + target.width / 2 ? 'left' : 'right';
   }
   const x = edge === 'left' ? target.x : target.x + target.width - base.width;
-  const y = Math.min(Math.max(base.y, target.y), target.y + target.height - base.height);
+  let y = Math.min(Math.max(base.y, target.y), target.y + target.height - base.height);
+  const anchorY = options && options.anchorY != null ? Number(options.anchorY) : NaN;
+  if (Number.isFinite(anchorY) && (anchorY < y || anchorY > y + base.height)) {
+    const centeredY = Math.round(anchorY - base.height / 2);
+    y = Math.min(Math.max(centeredY, target.y), target.y + target.height - base.height);
+  }
   return { x, y, width: base.width, height: base.height, edge };
+}
+
+/**
+ * 判断光标坐标是否落在矩形内（可选外扩容差 padding，单位 px）。
+ */
+export function isPointInRect(point, rect, padding = 0) {
+  if (!point || typeof point !== 'object') return false;
+  const px = Number(point.x);
+  const py = Number(point.y);
+  const r = normalizeRect(rect);
+  if (!Number.isFinite(px) || !Number.isFinite(py) || !r) return false;
+  const pad = Number.isFinite(Number(padding)) ? Math.max(0, Number(padding)) : 0;
+  return px >= r.x - pad && px <= r.x + r.width + pad && py >= r.y - pad && py <= r.y + r.height + pad;
+}
+
+/**
+ * 判断光标坐标是否命中贴边（dock）模式的屏幕侧边唤醒热区。
+ *
+ * - 水平：靠左/靠右边缘 triggerWidth 内（含 2px DPI 缩放取整容差）
+ * - 垂直：覆盖整条停靠显示器工作区高度（不含底部任务栏，避免误触显示桌面/托盘）
+ */
+export function isPointInDockTrigger(point, workArea, edge = 'right', options = {}) {
+  if (!point || typeof point !== 'object') return false;
+  const px = Number(point.x);
+  const py = Number(point.y);
+  const area = normalizeRect(workArea);
+  if (!Number.isFinite(px) || !Number.isFinite(py) || !area) return false;
+  const rawTrigger = Number(options && options.triggerWidth);
+  const triggerWidth = Number.isFinite(rawTrigger) && rawTrigger > 0 ? rawTrigger : DOCK_EDGE_TRIGGER_PX;
+  const side = edge === 'left' ? 'left' : 'right';
+  if (py < area.y || py > area.y + area.height) return false;
+  if (side === 'left') {
+    return px >= area.x - 2 && px <= area.x + triggerWidth;
+  }
+  return px >= area.x + area.width - triggerWidth && px <= area.x + area.width + 2;
 }

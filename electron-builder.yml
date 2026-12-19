@@ -11,7 +11,12 @@ files:
   - package.json
 asarUnpack:
   - scripts/patch-mcp/**
+  - resources/icon.ico
+  - resources/icon.png
+  - resources/tray/*.ico
+  - resources/tray/*.png
 win:
+  icon: resources/icon.ico
   target:
     - target: nsis
       arch:

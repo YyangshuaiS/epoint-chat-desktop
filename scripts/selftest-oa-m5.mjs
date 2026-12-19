@@ -13,14 +13,19 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  DOCK_EDGE_TRIGGER_PX,
+  DOCK_LEAVE_PADDING_PX,
   WIDGET_DEFAULT_BOUNDS,
   WIDGET_MIN_SIZE,
   WIDGET_MODES,
   defaultWidgetBounds,
   fitToWorkArea,
+  isPointInDockTrigger,
+  isPointInRect,
   normalizeWidgetMode,
   normalizeWorkAreas,
   resolveDockBounds,
+  resolveDockWorkArea,
   resolveWidgetBounds
 } from '../core/oa/widget-bounds.js';
 
@@ -131,6 +136,101 @@ assert.equal(dockDefault.y, 16);
 const dockClampedY = resolveDockBounds({ x: 1500, y: 900, width: 380, height: 640 }, [primaryDisplay]);
 assert.equal(dockClampedY.y, 400);
 
+// 贴边热区与鼠标命中纯函数（收起后移到侧边自动弹出 + 展开后移出自动收起）
+assert.equal(DOCK_EDGE_TRIGGER_PX, 8);
+assert.equal(DOCK_LEAVE_PADDING_PX, 20);
+assert.deepEqual(
+  resolveDockWorkArea({ x: 2200, y: 120, width: 380, height: 640 }, [primaryDisplay, secondaryDisplay]),
+  secondaryDisplay.workArea,
+  '副屏停靠应解析到副屏工作区'
+);
+assert.deepEqual(
+  resolveDockWorkArea({ x: 2200, y: 120, width: 380, height: 640 }, [primaryDisplay]),
+  primaryDisplay.workArea,
+  '副屏断开后应回退到主屏工作区'
+);
+
+// 右侧停靠热区：紧贴右边命中、离开热区不命中、底部任务栏区域不误触、DPI 取整 +1px 容差命中
+assert.equal(isPointInDockTrigger({ x: 1919, y: 300 }, primaryDisplay.workArea, 'right'), true);
+assert.equal(isPointInDockTrigger({ x: 1912, y: 300 }, primaryDisplay.workArea, 'right'), true);
+assert.equal(isPointInDockTrigger({ x: 1921, y: 300 }, primaryDisplay.workArea, 'right'), true);
+assert.equal(isPointInDockTrigger({ x: 1900, y: 300 }, primaryDisplay.workArea, 'right'), false);
+assert.equal(isPointInDockTrigger({ x: 1919, y: 1060 }, primaryDisplay.workArea, 'right'), false, '任务栏下方不应误触发');
+
+// 左侧停靠与负坐标副屏左侧热区
+assert.equal(isPointInDockTrigger({ x: 0, y: 200 }, primaryDisplay.workArea, 'left'), true);
+assert.equal(isPointInDockTrigger({ x: 8, y: 200 }, primaryDisplay.workArea, 'left'), true);
+assert.equal(isPointInDockTrigger({ x: 20, y: 200 }, primaryDisplay.workArea, 'left'), false);
+assert.equal(isPointInDockTrigger({ x: -1920, y: 300 }, leftDisplay.workArea, 'left'), true);
+assert.equal(isPointInDockTrigger({ x: -1900, y: 300 }, leftDisplay.workArea, 'left'), false);
+
+// 展开态窗口命中（含 20px 外扩容差）
+const expandedRect = { x: 1540, y: 100, width: 380, height: 640 };
+assert.equal(isPointInRect({ x: 1600, y: 300 }, expandedRect, 0), true);
+assert.equal(isPointInRect({ x: 1525, y: 300 }, expandedRect, DOCK_LEAVE_PADDING_PX), true);
+assert.equal(isPointInRect({ x: 1510, y: 300 }, expandedRect, DOCK_LEAVE_PADDING_PX), false);
+
+// 多屏 + 副屏竖屏（负 Y 偏移 / 纵向较长）：停靠、唤醒热区、光标纵向对齐、外接屏断开回主屏右侧
+const portraitRightDisplay = { workArea: { x: 1920, y: -420, width: 1080, height: 1880 } };
+const portraitLeftDisplay = { workArea: { x: -1080, y: -420, width: 1080, height: 1880 } };
+const dockPortraitRight = resolveDockBounds(
+  { x: 2520, y: -300, width: 380, height: 640 },
+  [primaryDisplay, portraitRightDisplay]
+);
+assert.deepEqual(
+  dockPortraitRight,
+  { x: 2620, y: -300, width: 380, height: 640, edge: 'right' },
+  '右侧竖屏副屏右半区应贴紧副屏右边缘并保留负 Y 坐标'
+);
+assert.deepEqual(
+  resolveDockWorkArea(dockPortraitRight, [primaryDisplay, portraitRightDisplay]),
+  portraitRightDisplay.workArea
+);
+assert.equal(
+  isPointInDockTrigger({ x: 2999, y: -350 }, portraitRightDisplay.workArea, 'right'),
+  true,
+  '右侧竖屏上方负 Y 侧边应命中热区'
+);
+assert.equal(
+  isPointInDockTrigger({ x: 2999, y: 1300 }, portraitRightDisplay.workArea, 'right'),
+  true,
+  '右侧竖屏下方侧边应命中热区'
+);
+assert.equal(
+  isPointInDockTrigger({ x: 1919, y: 300 }, portraitRightDisplay.workArea, 'right'),
+  false,
+  '主屏右侧边不应误触发停靠在副屏右侧的小工具'
+);
+// 竖屏中下部唤醒：光标超出原 [-300, 340] 区间时，纵向自动对齐到光标附近并夹紧在竖屏工作区
+const dockPortraitMid = resolveDockBounds(dockPortraitRight, [primaryDisplay, portraitRightDisplay], {
+  edge: 'right',
+  anchorY: 800
+});
+assert.equal(dockPortraitMid.x, 2620);
+assert.equal(dockPortraitMid.y, 480, '光标在竖屏 y=800 唤醒时应居中对齐到 800-320=480');
+const dockPortraitBottom = resolveDockBounds(dockPortraitRight, [primaryDisplay, portraitRightDisplay], {
+  edge: 'right',
+  anchorY: 1200
+});
+assert.equal(dockPortraitBottom.x, 2620);
+assert.equal(dockPortraitBottom.y, 820, '光标靠近竖屏底部 y=1200 唤醒时应夹紧至底边上限 1460-640=820');
+// 光标仍在原窗口区间内时保持原 Y 不跳动
+const dockPortraitKeepY = resolveDockBounds(dockPortraitRight, [primaryDisplay, portraitRightDisplay], {
+  edge: 'right',
+  anchorY: 100
+});
+assert.equal(dockPortraitKeepY.y, -300, '光标落在原窗口纵向区间内时应保持原 Y 不变');
+// 左侧竖屏副屏停靠 + 外接屏断开回退主屏右上角（不误判为左侧）
+const dockPortraitLeft = resolveDockBounds(
+  { x: -1000, y: 200, width: 380, height: 640 },
+  [primaryDisplay, portraitLeftDisplay]
+);
+assert.deepEqual(dockPortraitLeft, { x: -1080, y: 200, width: 380, height: 640, edge: 'left' });
+assert.equal(isPointInDockTrigger({ x: -1080, y: 1200 }, portraitLeftDisplay.workArea, 'left'), true);
+const dockDisconnectedToPrimary = resolveDockBounds(dockPortraitLeft, [primaryDisplay]);
+assert.equal(dockDisconnectedToPrimary.edge, 'right', '左侧副屏断开后应回退到主屏右侧');
+assert.equal(dockDisconnectedToPrimary.x, 1540);
+
 // ---------------------------------------------------------------- 2. 主进程浮窗与 IPC
 
 const widgetMain = source('electron/main/oa-widget.ts');
@@ -158,6 +258,11 @@ assertHas(widgetMain, 'persistBounds()', 'oa-widget.ts');
 assertHas(widgetMain, 'win.hide()', 'oa-widget.ts');
 assertHas(widgetMain, 'dockExpanded', 'oa-widget.ts');
 assertHas(widgetMain, 'blur', 'oa-widget.ts');
+assertHas(widgetMain, 'getCursorScreenPoint', 'oa-widget.ts');
+assertHas(widgetMain, 'isPointInDockTrigger', 'oa-widget.ts');
+assertHas(widgetMain, 'isPointInRect', 'oa-widget.ts');
+assertHas(widgetMain, 'resolveDockWorkArea', 'oa-widget.ts');
+assertHas(widgetMain, 'pollDockCursor', 'oa-widget.ts');
 
 const mainIndex = source('electron/main/index.ts');
 assertHas(mainIndex, "import { OaWidgetManager } from './oa-widget.js'", 'index.ts');
@@ -327,6 +432,9 @@ const allowedOps = new Set([
   'oaBulkCleanup',
   'oaRunAutoHandle',
   'oaListAutoLogs',
+  'oaGetMailGroup',
+  'oaFetchMailDetail',
+  'oaUpdateGroupVerdict',
   'oaWidget.show',
   'oaWidget.hide',
   'oaWidget.toggle',
@@ -411,13 +519,19 @@ assertHas(ipcMain, "'nav:openTodo'", 'ipc.ts oaWidget.openMain 应支持工作�
 assertHas(appStore, 'epcp-theme', 'appStore.ts 应持久化主窗口主题');
 
 // 禁止旧版左侧粗条纹与原始 Unicode Emoji
+const mailGroupDetail = source('src/features/oa/widget/OaMailGroupDetail.tsx');
+assertHas(mailGroupDetail, '近期提醒邮件明细', 'OaMailGroupDetail.tsx 应包含二级明细列表');
+assertHas(mailGroupDetail, '返回列表', 'OaMailGroupDetail.tsx 应包含返回按钮');
+assertHas(widgetApp, 'oaGetMailGroup', 'OaWidgetApp.tsx 应支持下钻查看邮件明细');
+assertHas(settingsView, 'oaMailDeepFetchEnabled', 'SettingsView.tsx 应暴露邮件深度解析开关');
 for (const [name, text] of Object.entries({
   'OaWidgetApp.tsx': widgetApp,
   'WorkbenchTodoFeed.tsx': workbenchTodoFeed,
-  'WidgetSkeletons.tsx': widgetSkeletons
+  'WidgetSkeletons.tsx': widgetSkeletons,
+  'OaMailGroupDetail.tsx': mailGroupDetail
 })) {
-  for (const banned of ['border-l-[3px]', '⏰', '⚡', '🛡', '<select']) {
-    assertNotHas(text, banned, `${name} 应遵守 DESIGN.md 禁止项`);
+  for (const banned of ['border-l-[3px]', '⏰', '⚡', '🛡', '<select', 'aes_token', 'document.cookie']) {
+    assertNotHas(text, banned, `${name} 应遵守 DESIGN.md 与安全红线`);
   }
 }
 

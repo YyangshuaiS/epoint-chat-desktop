@@ -5,6 +5,7 @@ dist/
 *.db-wal
 *.db-shm
 *.log
+*.tsbuildinfo
 .DS_Store
 
 local/

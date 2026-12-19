@@ -15,11 +15,13 @@ import type { OaWidgetManager } from './oa-widget.js';
 export function registerIpc({
   runtime,
   getWindow,
-  oaWidget
+  oaWidget,
+  onConfigChanged
 }: {
   runtime: DesktopRuntime;
   getWindow: () => BrowserWindow | null;
   oaWidget?: OaWidgetManager | null;
+  onConfigChanged?: () => void;
 }) {
   const desktopHandlers: Record<string, (args: Record<string, unknown>) => Promise<unknown> | unknown> = {
     'llm.getStatus': () => runtime.llm.getApiKeyStatus(),
@@ -423,13 +425,16 @@ export function registerIpc({
     if (op === 'status' && result.ok && result.data && typeof result.data === 'object') {
       (result.data as Record<string, unknown>).apiKey = runtime.llm.getApiKeyStatus();
     }
-    // updateConfig 修改 oaWidgetEnabled 后即时拉起或关闭浮窗
-    if (op === 'updateConfig' && result.ok && oaWidget) {
-      try {
-        oaWidget.syncWithConfig();
-      } catch (error) {
-        runtime.logger.warn(`OA 浮窗联动失败：${error instanceof Error ? error.message : String(error)}`);
+    // updateConfig 修改 oaWidgetEnabled 后即时拉起或关闭浮窗，并同步托盘状态
+    if (op === 'updateConfig' && result.ok) {
+      if (oaWidget) {
+        try {
+          oaWidget.syncWithConfig();
+        } catch (error) {
+          runtime.logger.warn(`OA 浮窗联动失败：${error instanceof Error ? error.message : String(error)}`);
+        }
       }
+      onConfigChanged?.();
     }
     return result;
   });
