@@ -1,8 +1,14 @@
+import { useId } from 'react';
 import { RefreshCw, Sun, Moon, Minus, Square, X, Wifi, WifiOff, Search } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 import { invoke } from '../../lib/ipc';
 
 export function TitleBar({ onOpenPalette }: { onOpenPalette?: () => void }) {
+  const brandId = useId();
+  const bgId = `${brandId}-bg`;
+  const rimId = `${brandId}-rim`;
+  const inkId = `${brandId}-ink`;
+  const cobaltId = `${brandId}-cobalt`;
   const { status, syncing, syncProgress, theme, toggleTheme, triggerSync } = useAppStore();
   const bridgeOk = Boolean(status?.bridge?.ok);
 
@@ -12,12 +18,64 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette?: () => void }) {
       style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
     >
       <div className="flex items-center gap-2.5">
-        <div
-          className="w-5 h-5 rounded-md flex items-center justify-center text-xs font-bold text-white"
-          style={{ backgroundColor: 'var(--brand)' }}
+        <svg
+          width="20"
+          height="20"
+          viewBox="0 0 256 256"
+          className="w-5 h-5 shrink-0"
+          role="img"
+          aria-label="新点通讯工作台"
         >
-          E
-        </div>
+          <defs>
+            <linearGradient id={bgId} x1="16" y1="16" x2="240" y2="240" gradientUnits="userSpaceOnUse">
+              <stop offset="0" stopColor="#24324E" />
+              <stop offset="0.52" stopColor="#162033" />
+              <stop offset="1" stopColor="#111827" />
+            </linearGradient>
+            <linearGradient id={rimId} x1="0" y1="16" x2="0" y2="240" gradientUnits="userSpaceOnUse">
+              <stop offset="0" stopColor="#C8DAFF" stopOpacity="0.38" />
+              <stop offset="0.5" stopColor="#9EB8EB" stopOpacity="0.16" />
+              <stop offset="1" stopColor="#7EA2E8" stopOpacity="0.22" />
+            </linearGradient>
+            <linearGradient id={inkId} x1="58" y1="66" x2="196" y2="194" gradientUnits="userSpaceOnUse">
+              <stop offset="0" stopColor="#F9FBFF" />
+              <stop offset="1" stopColor="#DCE4F2" />
+            </linearGradient>
+            <linearGradient id={cobaltId} x1="92" y1="66" x2="196" y2="148" gradientUnits="userSpaceOnUse">
+              <stop offset="0" stopColor="#76A0FF" />
+              <stop offset="1" stopColor="#3566F6" />
+            </linearGradient>
+          </defs>
+          <rect x="16" y="16" width="224" height="224" rx="52" fill={`url(#${bgId})`} />
+          <rect
+            x="17"
+            y="17"
+            width="222"
+            height="222"
+            rx="51"
+            fill="none"
+            stroke={`url(#${rimId})`}
+            strokeWidth="4"
+          />
+          <path
+            d="M196 132 V146 A22 22 0 0 1 174 168 H114 L82 194 V168 A22 22 0 0 1 60 146 V88 A22 22 0 0 1 82 66 H128"
+            fill="none"
+            stroke={`url(#${inkId})`}
+            strokeWidth="22"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <rect x="92" y="100" width="54" height="19" rx="9.5" fill={`url(#${inkId})`} />
+          <rect x="92" y="130" width="72" height="19" rx="9.5" fill={`url(#${cobaltId})`} />
+          <path
+            d="M160 66 H196 V100"
+            fill="none"
+            stroke={`url(#${cobaltId})`}
+            strokeWidth="22"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
         <span className="font-semibold text-[13px] tracking-tight" style={{ color: 'var(--text-primary)' }}>
           新点通讯工作台
         </span>

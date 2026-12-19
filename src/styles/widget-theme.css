@@ -1,0 +1,241 @@
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --background: #F4F3EF;
+  --foreground: #16181D;
+  --card: #FFFFFF;
+  --card-foreground: #16181D;
+  --popover: #FFFFFF;
+  --popover-foreground: #16181D;
+  --primary: #1F242D;
+  --primary-foreground: #FAF9F6;
+  --primary-active: #2F3642;
+  --secondary: #EBE9E3;
+  --secondary-foreground: #474D57;
+  --muted: #EBE9E3;
+  --muted-foreground: #5C626E;
+  --accent: #E6E3DC;
+  --accent-foreground: #474D57;
+  --destructive: #B92B22;
+  --destructive-foreground: #FAF9F6;
+  --border: #DFDDD5;
+  --input: #DFDDD5;
+  --ring: #2557D6;
+
+  --signal-p0: #B92B22;
+  --signal-p0-soft: #FCECEB;
+  --signal-p0-border: #F3C4C0;
+  --signal-p1: #9A5508;
+  --signal-p1-soft: #FEF4E5;
+  --signal-p1-border: #F2D6A7;
+  --signal-p2: #234FB8;
+  --signal-p2-soft: #EDF2FE;
+  --signal-p2-border: #C6D6FB;
+  --signal-done: #176B41;
+  --signal-done-soft: #E9F6EF;
+  --signal-done-border: #B7E2CA;
+
+  --widget-toolbar: #EBE9E3;
+  --widget-ink-secondary: #474D57;
+  --widget-border-strong: #CCC8BE;
+  --widget-specular: rgba(255, 255, 255, 0);
+}
+
+html.dark,
+.dark {
+  --background: #101217;
+  --foreground: #EDF0F5;
+  --card: #171A22;
+  --card-foreground: #EDF0F5;
+  --popover: #1E222D;
+  --popover-foreground: #EDF0F5;
+  --primary: #E8ECF3;
+  --primary-foreground: #12151B;
+  --primary-active: #FFFFFF;
+  --secondary: #1D212B;
+  --secondary-foreground: #B0B7C5;
+  --muted: #1D212B;
+  --muted-foreground: #8B93A4;
+  --accent: #252A36;
+  --accent-foreground: #B0B7C5;
+  --destructive: #F8766D;
+  --destructive-foreground: #12151B;
+  --border: #272C38;
+  --input: #272C38;
+  --ring: #6B94FF;
+
+  --signal-p0: #F8766D;
+  --signal-p0-soft: #2C191B;
+  --signal-p0-border: #582B2E;
+  --signal-p1: #F2AC49;
+  --signal-p1-soft: #2A2215;
+  --signal-p1-border: #544020;
+  --signal-p2: #7AA0FF;
+  --signal-p2-soft: #192235;
+  --signal-p2-border: #2E416B;
+  --signal-done: #48C784;
+  --signal-done-soft: #152820;
+  --signal-done-border: #254F3C;
+
+  --widget-toolbar: #1D212B;
+  --widget-ink-secondary: #B0B7C5;
+  --widget-border-strong: #353C4C;
+  --widget-specular: rgba(255, 255, 255, 0.055);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-active: var(--primary-active);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-signal-p0: var(--signal-p0);
+  --color-signal-p0-soft: var(--signal-p0-soft);
+  --color-signal-p0-border: var(--signal-p0-border);
+  --color-signal-p1: var(--signal-p1);
+  --color-signal-p1-soft: var(--signal-p1-soft);
+  --color-signal-p1-border: var(--signal-p1-border);
+  --color-signal-p2: var(--signal-p2);
+  --color-signal-p2-soft: var(--signal-p2-soft);
+  --color-signal-p2-border: var(--signal-p2-border);
+  --color-signal-done: var(--signal-done);
+  --color-signal-done-soft: var(--signal-done-soft);
+  --color-signal-done-border: var(--signal-done-border);
+
+  --color-widget-toolbar: var(--widget-toolbar);
+  --color-widget-ink-secondary: var(--widget-ink-secondary);
+  --color-widget-border-strong: var(--widget-border-strong);
+
+  --font-sans: "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, "SFMono-Regular", Consolas, monospace;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-4xl: 9999px;
+}
+
+@theme {
+  --shadow-xs: 0 0 #0000;
+  --shadow-card-light: 0 1px 2px rgba(22, 24, 29, 0.04);
+  --shadow-card-dark: inset 0 1px 0 rgba(255, 255, 255, 0.055);
+  --shadow-popover: 0 4px 16px rgba(16, 18, 23, 0.14), 0 1px 3px rgba(16, 18, 23, 0.08);
+  --shadow-popover-dark: 0 8px 24px rgba(0, 0, 0, 0.48), 0 1px 2px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --shadow-shell-light: 0 10px 30px rgba(22, 24, 29, 0.14), 0 2px 6px rgba(22, 24, 29, 0.08);
+  --shadow-shell-dark: 0 14px 36px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+@utility type-widget-title {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+@utility type-widget-tab {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0em;
+}
+
+@utility type-widget-section {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.02em;
+}
+
+@utility type-widget-card-title {
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.005em;
+}
+
+@utility type-widget-body {
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: 0em;
+}
+
+@utility type-widget-meta {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.35;
+  letter-spacing: 0em;
+}
+
+@utility type-widget-badge {
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+}
+
+@utility type-widget-mono {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: 0em;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.oa-widget-shell {
+  font-family: var(--font-sans);
+}
+
+.oa-widget-shell ::selection {
+  background-color: var(--signal-p2-soft);
+  color: var(--foreground);
+}
+
+.oa-widget-shell :is(button, a, [role="tab"], [role="button"]):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  --tw-ring-shadow: 0 0 #0000;
+}
+
+.oa-widget-shell [data-slot="select-trigger"]:focus-visible {
+  outline: none;
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 35%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .oa-widget-shell,
+  .oa-widget-shell *,
+  .oa-widget-shell *::before,
+  .oa-widget-shell *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

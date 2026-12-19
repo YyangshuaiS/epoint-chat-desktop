@@ -106,7 +106,7 @@ async function commandApply(flags) {
   }
 
   const { result } = statusOf(client);
-  const pending = result.filter((item) => item.state === 'pending');
+  const pending = result.filter((item) => item.state === 'pending' || item.upgrade);
   if (!pending.length) {
     console.log('补丁已经全部就绪，无需重复打补丁。');
     return;
@@ -126,7 +126,9 @@ async function commandApply(flags) {
     const entry = asar.entries.find((item) => item.path === patch.file);
     if (!entry) fail(`找不到 ${patch.file}`);
     const original = readText(asar, entry);
-    if (patch.applied(original)) {
+    const alreadyApplied = patch.applied(original);
+    const alreadyUpgraded = alreadyApplied && patch.upgraded ? patch.upgraded(original) : alreadyApplied;
+    if (alreadyApplied && alreadyUpgraded) {
       report.push({ file: patch.file, state: 'skipped', detail: '已是最新' });
       continue;
     }
@@ -138,6 +140,7 @@ async function commandApply(flags) {
       if (!result.ok) {
         fail(`补丁锚点缺失（${patch.file} · ${edit.name}）。客户端可能已升级，请更新 patches.js。`);
       }
+      if (result.skipped) continue;
       if (result.text === text) fail(`补丁写入无效（${patch.file} · ${edit.name}）`);
       text = result.text;
       appliedEdits.push(edit.name);

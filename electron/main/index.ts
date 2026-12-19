@@ -5,14 +5,18 @@ import { app, BrowserWindow, shell } from 'electron';
 import { join } from 'node:path';
 import { createDesktopRuntime, type DesktopRuntime } from './bootstrap.js';
 import { registerIpc } from './ipc.js';
-import { setupTray, destroyTray } from './tray.js';
+import { setupTray, destroyTray, resolveAppIconPath, setTrayState, type TrayState } from './tray.js';
 import { setupNotifier } from './notifier.js';
 import { registerShortcuts, unregisterShortcuts } from './shortcuts.js';
+import { OaWidgetManager } from './oa-widget.js';
 
 let mainWindow: BrowserWindow | null = null;
 let runtime: DesktopRuntime | null = null;
+let oaWidget: OaWidgetManager | null = null;
 let cleanupIpc: (() => void) | null = null;
 let cleanupNotifier: (() => void) | null = null;
+let cleanupTrayEvents: (() => void) | null = null;
+let trayBridgeTimer: ReturnType<typeof setInterval> | null = null;
 let isQuitting = false;
 
 const gotLock = app.requestSingleInstanceLock();
@@ -21,6 +25,7 @@ if (!gotLock) {
 }
 
 function createWindow() {
+  const appIcon = resolveAppIconPath();
   mainWindow = new BrowserWindow({
     width: 1420,
     height: 880,
@@ -30,6 +35,7 @@ function createWindow() {
     show: false,
     backgroundColor: '#0F1115',
     title: '新点通讯工作台',
+    ...(appIcon ? { icon: appIcon } : {}),
     webPreferences: {
       preload: join(import.meta.dirname, '../preload/index.mjs'),
       contextIsolation: true,
@@ -74,9 +80,79 @@ app.on('second-instance', () => {
 app.whenReady().then(async () => {
   runtime = await createDesktopRuntime();
   createWindow();
+  oaWidget = new OaWidgetManager({ runtime });
+  let bridgeOnline: boolean | null = null;
+  const countUnreadP0 = () => {
+    try {
+      if (!runtime) return 0;
+      const row = runtime.store.get(
+        `SELECT COUNT(*) AS c
+         FROM oa_messages m
+         INNER JOIN oa_verdicts v ON v.message_guid = m.message_guid
+         WHERE m.is_read = 0
+           AND v.priority = 'P0'
+           AND COALESCE(v.followup_status, '') NOT IN ('done', 'ignored', 'archived', 'filtered')`
+      );
+      return Number(row?.c || 0);
+    } catch {
+      return 0;
+    }
+  };
+  const syncTrayIndicator = () => {
+    const p0Count = countUnreadP0();
+    let state: TrayState;
+    let tooltip: string;
+    let statusLabel: string;
+
+    if (p0Count > 0 && bridgeOnline === false) {
+      state = 'p0_offline';
+      tooltip = `新点通讯工作台 · 客户端离线 · ${p0Count} 条未读 P0 紧急 OA`;
+      statusLabel = `状态：客户端离线 · ${p0Count} 条 P0`;
+    } else if (p0Count > 0) {
+      state = 'p0';
+      tooltip =
+        bridgeOnline === true
+          ? `新点通讯工作台 · 已连接 · ${p0Count} 条未读 P0 紧急 OA`
+          : `新点通讯工作台 · ${p0Count} 条未读 P0 紧急 OA`;
+      statusLabel = bridgeOnline === true ? `状态：已连接 · ${p0Count} 条 P0` : `状态：连接中 · ${p0Count} 条 P0`;
+    } else if (bridgeOnline === false) {
+      state = 'offline';
+      tooltip = '新点通讯工作台 · 客户端离线';
+      statusLabel = '状态：客户端离线';
+    } else if (bridgeOnline === null) {
+      state = 'connecting';
+      tooltip = '新点通讯工作台 · 正在连接客户端';
+      statusLabel = '状态：正在连接客户端';
+    } else {
+      state = 'online';
+      tooltip = '新点通讯工作台 · 已连接';
+      statusLabel = '状态：已连接（正常）';
+    }
+
+    setTrayState(state, tooltip, statusLabel);
+  };
+  const probeBridge = () => {
+    if (!runtime?.bridge || typeof runtime.bridge.ping !== 'function') {
+      bridgeOnline = false;
+      syncTrayIndicator();
+      return;
+    }
+    runtime.bridge
+      .ping()
+      .then((res: { ok?: boolean }) => {
+        bridgeOnline = Boolean(res?.ok);
+        syncTrayIndicator();
+      })
+      .catch(() => {
+        bridgeOnline = false;
+        syncTrayIndicator();
+      });
+  };
   cleanupIpc = registerIpc({
     runtime,
-    getWindow: () => mainWindow
+    getWindow: () => mainWindow,
+    oaWidget,
+    onConfigChanged: () => syncTrayIndicator()
   });
   cleanupNotifier = setupNotifier({
     runtime,
@@ -93,11 +169,38 @@ app.whenReady().then(async () => {
       app.quit();
     }
   });
+  syncTrayIndicator();
+  probeBridge();
+  trayBridgeTimer = setInterval(probeBridge, 60_000);
+  if (typeof trayBridgeTimer.unref === 'function') trayBridgeTimer.unref();
+  cleanupTrayEvents = runtime.onEvent((event) => {
+    if (event.type === 'oa:updated' || event.type === 'oa:p0_alert' || event.type === 'oa:remind') {
+      syncTrayIndicator();
+    } else if (event.type === 'sync:progress') {
+      const payload = (event.payload || {}) as { phase?: string; error?: string };
+      if (payload.error) {
+        bridgeOnline = false;
+        syncTrayIndicator();
+      } else if (payload.phase === 'done' || payload.phase === 'messages') {
+        if (bridgeOnline !== true) {
+          bridgeOnline = true;
+          syncTrayIndicator();
+        }
+      }
+    }
+  });
+  // 启动时按总开关拉起浮窗（关闭状态不创建窗口）
+  oaWidget.syncWithConfig();
 });
 
 app.on('before-quit', () => {
   isQuitting = true;
   unregisterShortcuts();
+  // 主程序退出时同步销毁独立浮窗，并先把位置落盘
+  if (oaWidget) {
+    oaWidget.destroy();
+    oaWidget = null;
+  }
   if (cleanupNotifier) {
     cleanupNotifier();
     cleanupNotifier = null;
@@ -105,6 +208,14 @@ app.on('before-quit', () => {
   if (cleanupIpc) {
     cleanupIpc();
     cleanupIpc = null;
+  }
+  if (trayBridgeTimer) {
+    clearInterval(trayBridgeTimer);
+    trayBridgeTimer = null;
+  }
+  if (cleanupTrayEvents) {
+    cleanupTrayEvents();
+    cleanupTrayEvents = null;
   }
   destroyTray();
   if (runtime) {

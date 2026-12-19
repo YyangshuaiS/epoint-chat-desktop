@@ -7,8 +7,10 @@ import { MessagesView } from './features/messages/MessagesView';
 import { ReportsView } from './features/reports/ReportsView';
 import { AuditView } from './features/audit/AuditView';
 import { SettingsView } from './features/settings/SettingsView';
+import { OaView } from './features/oa/OaView';
 import { useAppStore } from './stores/appStore';
 import { useWorkbenchStore } from './stores/workbenchStore';
+import { useOaStore } from './stores/oaStore';
 import { subscribeEvents } from './lib/ipc';
 
 export function App() {
@@ -58,10 +60,27 @@ export function App() {
         }
       } else if (event.type === 'nav:openTodo') {
         const todoId = String(event.payload?.todoId || '');
+        setTab('workbench');
         if (todoId) {
-          setTab('workbench');
           selectTodo(todoId);
         }
+      } else if (event.type === 'nav:openOa') {
+        setTab('oa');
+        const oa = useOaStore.getState();
+        const messageGuid = String(event.payload?.messageGuid || '');
+        oa.setFilters({ typeName: '', status: 'all', keyword: '' });
+        if (messageGuid) oa.selectMessage(messageGuid);
+        oa.loadAll();
+      } else if (event.type === 'oa:updated') {
+        useOaStore.getState().refreshFromEvent();
+      } else if (event.type === 'oa:remind') {
+        notify('info', `OA 提醒：${String(event.payload?.title || '有事项临期')}`);
+        useOaStore.getState().refreshFromEvent();
+      } else if (event.type === 'oa:p0_alert') {
+        notify('warning', `OA 紧急事项（P0）：${String(event.payload?.title || '请立即处理')}`);
+        useOaStore.getState().refreshFromEvent();
+      } else if (event.type === 'oaWidget:state') {
+        useOaStore.setState({ widgetState: event.payload as any });
       } else if (
         event.type === 'item:updated' ||
         event.type === 'invest:concluded' ||
@@ -89,6 +108,7 @@ export function App() {
         <NavRail />
         {tab === 'workbench' ? <WorkbenchView /> : null}
         {tab === 'messages' ? <MessagesView /> : null}
+        {tab === 'oa' ? <OaView /> : null}
         {tab === 'reports' ? <ReportsView /> : null}
         {tab === 'audit' ? <AuditView /> : null}
         {tab === 'settings' ? <SettingsView /> : null}

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Search, Sparkles, RefreshCw, Sun, Moon, CheckSquare, MessageSquare, FileSpreadsheet, ShieldCheck, Settings, PanelLeft } from 'lucide-react';
+import { Search, Sparkles, RefreshCw, Sun, Moon, CheckSquare, MessageSquare, FileSpreadsheet, ShieldCheck, Settings, PanelLeft, Inbox, Monitor } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 import { useWorkbenchStore } from '../../stores/workbenchStore';
+import { invoke } from '../../lib/ipc';
 
 interface PaletteAction {
   id: string;
@@ -76,6 +77,20 @@ export function CommandPalette({
         run: () => toggleTheme()
       },
       {
+        id: 'act-oa-widget',
+        group: '快捷操作',
+        label: '打开 / 隐藏 OA 桌面待办小工具',
+        icon: Monitor,
+        run: () => {
+          invoke('oaWidget.toggle')
+            .then((res: any) => {
+              if (res?.ok === false) notify('warning', res.error || '请先在设置页启用 OA 桌面待办小工具');
+              else notify('success', res?.visible ? 'OA 桌面待办小工具已打开' : 'OA 桌面待办小工具已隐藏');
+            })
+            .catch((e) => notify('error', e instanceof Error ? e.message : String(e)));
+        }
+      },
+      {
         id: 'act-nav',
         group: '快捷操作',
         label: '展开 / 收起左侧菜单栏',
@@ -84,6 +99,7 @@ export function CommandPalette({
       },
       { id: 'nav-wb', group: '页面跳转', label: '前往排查工作台', icon: CheckSquare, run: () => setTab('workbench') },
       { id: 'nav-msg', group: '页面跳转', label: '前往消息整理', icon: MessageSquare, run: () => setTab('messages') },
+      { id: 'nav-oa', group: '页面跳转', label: '前往 OA 消息归纳', icon: Inbox, run: () => setTab('oa') },
       { id: 'nav-rep', group: '页面跳转', label: '前往任务清单', icon: FileSpreadsheet, run: () => setTab('reports') },
       { id: 'nav-aud', group: '页面跳转', label: '前往操作审计', icon: ShieldCheck, run: () => setTab('audit') },
       { id: 'nav-set', group: '页面跳转', label: '前往系统设置', icon: Settings, run: () => setTab('settings') }

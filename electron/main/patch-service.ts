@@ -123,6 +123,7 @@ export async function applyPatch({
       if (!result.ok) {
         throw new Error(`补丁锚点缺失（${patch.file} · ${edit.name}），当前客户端版本可能已升级`);
       }
+      if (result.skipped) continue;
       if (result.text === text) {
         throw new Error(`补丁写入无效（${patch.file} · ${edit.name}）`);
       }
@@ -144,8 +145,8 @@ export async function applyPatch({
     const check = validateAsar(staging, {
       expectEntries: asar.entries.length,
       patchMarks: [
-        { file: '/src/modules/mcp/mcp-tools.js', marks: ["name: 'send_message'", 'mcp:send-message'] },
-        { file: '/src/modules/mcp/mcp.render.js', marks: ['sendMessageFromSDK', 'mcp:send-message'] },
+        { file: '/src/modules/mcp/mcp-tools.js', marks: ["name: 'send_message'", 'mcp:send-message', "name: 'get_oa_message_types'", "name: 'get_oa_messages'", "name: 'open_oa_url'", "name: 'execute_oa_task_confirm'"] },
+        { file: '/src/modules/mcp/mcp.render.js', marks: ['sendMessageFromSDK', 'mcp:send-message', 'getOaMessageTypesFromSDK', 'getOaMessagesFromSDK', 'openOaUrlFromSDK', 'buildOaSsoUrlFromSDK'] },
         { file: '/src/modules/mcp/mcp-allowlist.js', marks: ['isSendAllowed', 'mcpSendAllowlist'] }
       ]
     });

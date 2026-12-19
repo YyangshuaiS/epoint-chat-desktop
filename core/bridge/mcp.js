@@ -142,6 +142,31 @@ export class McpBridge {
   async sendMessage(payload) {
     return this.callTool('send_message', payload, 30000);
   }
+
+  /** OA 消息中心：获取二级分类列表与各分类未读数（只读，需客户端已打 OA MCP 补丁）。 */
+  async listOaMessageTypes() {
+    return this.callTool('get_oa_message_types', {}, 20000);
+  }
+
+  /** OA 消息中心：分页获取三级消息列表（纯只读，不会标已读）。 */
+  async listOaMessages(params = {}) {
+    return this.callTool('get_oa_messages', params, 30000);
+  }
+
+  /** OA 消息中心：复用客户端免登链路在浏览器打开指定 OA 链接（桌面端不接触 token）。 */
+  async openOaUrl(url, title = '') {
+    return this.callTool('open_oa_url', { url, title }, 15000);
+  }
+
+  /** OA 消息中心：在客户端隐藏静音窗口中自动完成任务接收确认（可选设计评分 5 星 + 点击 #btnReceive + 校验接收成功回执）。 */
+  async executeOaTaskConfirm(url, { dryRun = false } = {}) {
+    return this.callTool('execute_oa_task_confirm', { url, dryRun: Boolean(dryRun) }, 35000);
+  }
+
+  /** OA 邮件深度解析：在客户端隐藏静音窗口中加载邮件详情页，提取主送/抄送/标签/正文/反馈与 @提及。 */
+  async fetchOaMailDetail(url) {
+    return this.callTool('fetch_oa_mail_detail', { url }, 35000);
+  }
 }
 
 /** 从各种可能的包裹形态里取出数组。 */

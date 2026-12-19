@@ -10,13 +10,18 @@ import { readFileSync } from 'node:fs';
 import { detectAgentCwd, resolveAgentCwd } from '../../core/agents/project-cwd.js';
 import { scanAgents, readAgentFile } from '../../core/agents/discover.js';
 import { probeClaude } from '../../core/engines/claude-code.js';
+import type { OaWidgetManager } from './oa-widget.js';
 
 export function registerIpc({
   runtime,
-  getWindow
+  getWindow,
+  oaWidget,
+  onConfigChanged
 }: {
   runtime: DesktopRuntime;
   getWindow: () => BrowserWindow | null;
+  oaWidget?: OaWidgetManager | null;
+  onConfigChanged?: () => void;
 }) {
   const desktopHandlers: Record<string, (args: Record<string, unknown>) => Promise<unknown> | unknown> = {
     'llm.getStatus': () => runtime.llm.getApiKeyStatus(),
@@ -338,6 +343,65 @@ export function registerIpc({
     'window.close': () => {
       getWindow()?.hide();
       return { ok: true };
+    },
+
+    // ---- OA 桌面待办小工具独立浮窗（M5） ----
+    'oaWidget.show': () => {
+      if (!oaWidget) throw new Error('OA 浮窗管理器未初始化');
+      return oaWidget.show();
+    },
+
+    'oaWidget.hide': () => {
+      if (!oaWidget) return { ok: false, visible: false, error: 'OA 浮窗管理器未初始化' };
+      return oaWidget.hide();
+    },
+
+    'oaWidget.toggle': () => {
+      if (!oaWidget) throw new Error('OA 浮窗管理器未初始化');
+      return oaWidget.toggle();
+    },
+
+    'oaWidget.setMode': (args) => {
+      if (!oaWidget) throw new Error('OA 浮窗管理器未初始化');
+      return oaWidget.setMode(String(args.mode || ''));
+    },
+
+    'oaWidget.getState': () =>
+      oaWidget
+        ? oaWidget.getState()
+        : {
+            enabled: false,
+            exists: false,
+            visible: false,
+            mode: 'pin',
+            dockEdge: 'right',
+            dockExpanded: true,
+            bounds: { x: 0, y: 0, width: 380, height: 640 }
+          },
+
+    'oaWidget.openMain': (args) => {
+      const win = getWindow();
+      if (!win || win.isDestroyed()) return { ok: false, error: '主窗口不存在' };
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+      const targetTab = args?.tab === 'workbench' ? 'workbench' : 'oa';
+      if (targetTab === 'workbench') {
+        win.webContents.send('epcp:event', {
+          id: `nav-${Date.now()}`,
+          type: 'nav:openTodo',
+          payload: { todoId: String(args?.todoId || '') },
+          at: Date.now()
+        });
+      } else {
+        win.webContents.send('epcp:event', {
+          id: `nav-${Date.now()}`,
+          type: 'nav:openOa',
+          payload: { messageGuid: String(args?.messageGuid || '') },
+          at: Date.now()
+        });
+      }
+      return { ok: true };
     }
   };
 
@@ -361,14 +425,27 @@ export function registerIpc({
     if (op === 'status' && result.ok && result.data && typeof result.data === 'object') {
       (result.data as Record<string, unknown>).apiKey = runtime.llm.getApiKeyStatus();
     }
+    // updateConfig 修改 oaWidgetEnabled 后即时拉起或关闭浮窗，并同步托盘状态
+    if (op === 'updateConfig' && result.ok) {
+      if (oaWidget) {
+        try {
+          oaWidget.syncWithConfig();
+        } catch (error) {
+          runtime.logger.warn(`OA 浮窗联动失败：${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      onConfigChanged?.();
+    }
     return result;
   });
 
-  // 实时推送核心事件到渲染进程
+  // 实时推送核心事件到渲染进程（同时广播给 OA 桌面浮窗）
   const unsubscribe = runtime.onEvent((event) => {
     const win = getWindow();
-    if (!win || win.isDestroyed()) return;
-    win.webContents.send('epcp:event', event);
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('epcp:event', event);
+    }
+    oaWidget?.sendEvent(event);
   });
 
   return () => {

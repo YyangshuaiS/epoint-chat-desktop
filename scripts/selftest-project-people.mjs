@@ -250,7 +250,7 @@ check('回填幂等（第二次不再写库）', backfill.updated, 0);
 const columns = new Set(store.all('PRAGMA table_info(todos)').map((row) => String(row.name)));
 check('todos 增加 project_source 列', columns.has('project_source'), true);
 check('todos 增加 project_member 列', columns.has('project_member'), true);
-check('数据库版本与迁移定义一致', SCHEMA_VERSION, 6);
+check('数据库版本与迁移定义一致', SCHEMA_VERSION, 8);
 
 const codeDir = join(dir, 'code');
 mkdirSync(join(codeDir, 'src', 'main', 'java'), { recursive: true });

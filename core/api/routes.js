@@ -25,6 +25,7 @@ export function createApi(deps) {
     caseRunner,
     sender,
     investigator,
+    oa,
     llm,
     patchStatus,
     logger
@@ -618,6 +619,151 @@ export function createApi(deps) {
         direct = `ERR: ${error instanceof Error ? error.message : String(error)}`;
       }
       return { selection, chunkCount: chunks.length, direct };
+    },
+
+    // ---- OA 消息中心（白名单通道） ----
+    async oaStatus() {
+      if (!oa) return { enabled: false, error: 'OA 模块未初始化' };
+      return oa.status();
+    },
+
+    async oaListTypes() {
+      if (!oa) throw new Error('OA 模块未初始化');
+      return oa.listTypes();
+    },
+
+    async oaSync(args) {
+      if (!oa) throw new Error('OA 模块未初始化');
+      return oa.syncOnce({
+        force: Boolean(args && args.force),
+        typeGuid: String((args && args.typeGuid) || ''),
+        status: String((args && args.status) || 'all'),
+        pageSize: clamp(Number(args && args.pageSize), 1, 50, 20),
+        maxPages: clamp(Number(args && args.maxPages), 1, 20, 5)
+      });
+    },
+
+    async oaListMessages(args) {
+      if (!oa) throw new Error('OA 模块未初始化');
+      return oa.listMessages({
+        typeGuid: String((args && args.typeGuid) || ''),
+        readState: String((args && args.readState) || 'all'),
+        keyword: String((args && args.keyword) || ''),
+        limit: clamp(Number(args && args.limit), 1, 200, 50),
+        offset: clamp(Number(args && args.offset), 0, 10000, 0),
+        groupByTemplate: Boolean(args && args.groupByTemplate)
+      });
+    },
+
+    async oaOpenUrl(args) {
+      if (!oa) throw new Error('OA 模块未初始化');
+      return oa.openUrl(String((args && args.url) || ''), String((args && args.title) || ''));
+    },
+
+    async oaTriage(args) {
+      if (!oa) throw new Error('OA 模块未初始化');
+      return oa.triage({
+        limit: clamp(Number(args && args.limit), 1, 200, 50),
+        force: Boolean(args && args.force)
+      });
+    },
+
+    async oaUpdateVerdict(args) {
+      if (!oa) throw new Error('OA 模块未初始化');
+      return oa.updateVerdict({
+        messageGuid: String((args && (args.messageGuid || args.guid || args.id)) || ''),
+        action: String((args && args.action) || ''),
+        priority: args && args.priority ? String(args.priority) : undefined,
+        remember: Boolean(args && args.remember)
+      });
+    },
+
+    async oaListRules() {
+      if (!oa) throw new Error('OA 模块未初始化');
+      return oa.listRules();
+    },
+
+    async oaSaveRule(args) {
+      if (!oa) throw new Error('OA 模块未初始化');
+      const input = args && args.rule && typeof args.rule === 'object' ? args.rule : args || {};
+      return oa.saveRule(input);
+    },
+
+    async oaDeleteRule(args) {
+      if (!oa) throw new Error('OA 模块未初始化');
+      return oa.deleteRule(String((args && (args.id || args.ruleId)) || ''));
+    },
+
+    async oaCleanupOverdue() {
+      if (!oa) throw new Error('OA 模块未初始化');
+      return oa.cleanupOverdue();
+    },
+
+    async oaTickSchedules(args) {
+      if (!oa) throw new Error('OA 模块未初始化');
+      return oa.tickSchedules({
+        force: Boolean(args && args.force),
+        now: args && args.now !== undefined ? Number(args.now) : undefined
+      });
+    },
+
+    async oaListSchedules(args) {
+      if (!oa) throw new Error('OA 模块未初始化');
+      return oa.listSchedules({
+        status: String((args && args.status) || ''),
+        messageGuid: String((args && args.messageGuid) || ''),
+        limit: clamp(Number(args && args.limit), 1, 500, 100)
+      });
+    },
+
+    async oaBulkCleanup(args) {
+      if (!oa) throw new Error('OA 模块未初始化');
+      return oa.bulkCleanup({
+        mode: String((args && args.mode) || 'archive_old_p2'),
+        olderThanHours: clamp(Number(args && args.olderThanHours), 1, 24 * 365, 24)
+      });
+    },
+
+    async oaRunAutoHandle(args) {
+      if (!oa) throw new Error('OA 模块未初始化');
+      return oa.runAutoHandle({
+        limit: clamp(Number(args && args.limit), 1, 200, 50),
+        messageGuid: String((args && args.messageGuid) || ''),
+        pageFingerprint: String((args && args.pageFingerprint) || ''),
+        forceDryRun: Boolean(args && args.forceDryRun)
+      });
+    },
+
+    async oaListAutoLogs(args) {
+      if (!oa) throw new Error('OA 模块未初始化');
+      return oa.listAutoLogs({
+        limit: clamp(Number(args && args.limit), 1, 500, 100),
+        messageGuid: String((args && args.messageGuid) || ''),
+        status: String((args && args.status) || ''),
+        mode: String((args && args.mode) || '')
+      });
+    },
+
+    async oaGetMailGroup(args) {
+      if (!oa) throw new Error('OA 模块未初始化');
+      return oa.getMessageGroup(String((args && (args.messageGuid || args.guid || args.id)) || ''));
+    },
+
+    async oaFetchMailDetail(args) {
+      if (!oa) throw new Error('OA 模块未初始化');
+      return oa.fetchAndCacheMailDetail(
+        String((args && (args.messageGuid || args.guid || args.id)) || ''),
+        { force: Boolean(args && args.force), retriage: args?.retriage !== false }
+      );
+    },
+
+    async oaUpdateGroupVerdict(args) {
+      if (!oa) throw new Error('OA 模块未初始化');
+      return oa.updateGroupVerdict({
+        messageGuid: String((args && args.messageGuid) || ''),
+        templateKey: String((args && args.templateKey) || ''),
+        action: String((args && args.action) || '')
+      });
     }
   };
 

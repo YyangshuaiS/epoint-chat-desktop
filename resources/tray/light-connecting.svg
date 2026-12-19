@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-labelledby="t_light_connecting">
+  <title id="t_light_connecting">新点通讯工作台 - 正在连接客户端</title>
+  <defs>
+    <mask id="m_light_connecting">
+      <rect x="0" y="0" width="16" height="16" fill="#fff"/>
+      
+      
+      <circle cx="12.5" cy="12.5" r="3.6" fill="#000"/>
+    </mask>
+  </defs>
+  <g mask="url(#m_light_connecting)">
+  <path d="M9 2.5 H3.5 A2 2 0 0 0 1.5 4.5 V10.5 A2 2 0 0 0 3.5 12.5 H4 V14.5 L6.5 12.5 H12.5 A2 2 0 0 0 14.5 10.5 V7.5"
+        fill="none" stroke="#16181D" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="4" y="5" width="4" height="1.5" rx="0.75" fill="#16181D"/>
+  <rect x="4" y="8" width="6" height="1.5" rx="0.75" fill="#2557D6" opacity="1"/>
+  <path d="M11.2 2.5 H14.5 V5.8" fill="none" stroke="#2557D6" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity="1"/>
+  </g>
+  
+  <circle cx="12.5" cy="12.5" r="2.1" fill="none" stroke="#16181D" stroke-width="1.4" opacity="0.88"/>
+  
+</svg>
