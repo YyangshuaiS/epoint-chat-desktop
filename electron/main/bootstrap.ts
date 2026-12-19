@@ -233,6 +233,15 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
     emit: (type: string, payload: unknown) => emit(type, payload)
   });
 
+  try {
+    const verified = oa.backfillVerifiedMailTemplates();
+    if (verified.updated) {
+      logger.info(`已为 ${verified.updated} 封已缓存正文邮件回填正文指纹聚合键`);
+    }
+  } catch (error) {
+    logger.warn(`邮件正文聚合键回填失败：${error instanceof Error ? error.message : String(error)}`);
+  }
+
   const patchStatus = createPatchStatus(config);
   const dispatch = createApi({
     ctx: null,
@@ -410,6 +419,40 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
     'oaScheduleTickSec',
     30
   );
+
+  // 启动后 10 秒执行一次 OA 轮询与增量深度研判，避免重启后空等一个完整轮询周期
+  later(() => {
+    if (stopped || config.oaWidgetEnabled !== true) return;
+    (async () => {
+      const poll = await oa.pollOnce();
+      const triage = await oa.triage({ limit: 50 });
+      const autoHandle = config.oaAutoHandleEnabled === true ? await oa.runAutoHandle({ limit: 20 }) : null;
+      if (!poll || !poll.skipped || poll.error || (triage && triage.processed) || (autoHandle && autoHandle.processed)) {
+        emit('oa:updated', {
+          poll: poll
+            ? {
+                skipped: Boolean(poll.skipped),
+                reason: poll.reason || '',
+                fullSync: Boolean(poll.fullSync),
+                changedTypes: poll.changedTypes || [],
+                inserted: poll.inserted || 0,
+                updated: poll.updated || 0,
+                error: poll.error || ''
+              }
+            : null,
+          triage: triage
+            ? {
+                processed: triage.processed || 0,
+                aiCalls: triage.aiCalls || 0,
+                fallback: triage.fallback || 0
+              }
+            : null
+        });
+      }
+    })().catch((error) => {
+      logger.warn(`启动后 OA 首次轮询失败：${error instanceof Error ? error.message : String(error)}`);
+    });
+  }, 10000);
 
   // 启动后 6 秒做一次轻量同步，并顺带消化待分析队列 / 精炼存量降级事项
   later(() => {

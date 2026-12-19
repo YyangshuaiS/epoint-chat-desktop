@@ -21,7 +21,8 @@ import {
   analyzeMailDetail,
   classifyMailType,
   isMailDetailUrl,
-  mailDetailFromRow
+  mailDetailFromRow,
+  withBodyTemplateKey
 } from './mail-detail.js';
 
 /** 距上次全量拉取超过该间隔时必须补一次全量。 */
@@ -398,10 +399,16 @@ export class OaService {
           inserted += 1;
           continue;
         }
+        const existingKey = String(existing.template_key || '');
+        const existingVerified = existingKey.includes(':b:');
+        const nextTemplateKey =
+          existingVerified && existing.content_hash === msg.contentHash
+            ? existingKey
+            : String(msg.templateKey || '');
         if (
           existing.content_hash !== msg.contentHash ||
           Number(existing.is_read) !== (msg.isRead ? 1 : 0) ||
-          String(existing.template_key || '') !== String(msg.templateKey || '')
+          existingKey !== nextTemplateKey
         ) {
           this.store.run(
             `UPDATE oa_messages SET
@@ -420,7 +427,7 @@ export class OaService {
             msg.isRead ? 1 : 0,
             msg.linkUrl,
             msg.contentHash,
-            msg.templateKey,
+            nextTemplateKey,
             msg.rawJson,
             now,
             msg.messageGuid
@@ -896,12 +903,15 @@ export class OaService {
     }
     const detail = analyzeMailDetail({ ...raw, fetchedAt: this.now() }, msg, me);
     this.saveMailDetail(detail);
+    const verifiedTemplateKey = withBodyTemplateKey(msg.templateKey || computeTemplateKey(msg), detail.fullBody);
     this.store.run(
-      'UPDATE oa_messages SET is_read = 1, updated_at = ? WHERE message_guid = ?',
+      'UPDATE oa_messages SET is_read = 1, template_key = ?, updated_at = ? WHERE message_guid = ?',
+      verifiedTemplateKey || msg.templateKey || '',
       this.now(),
       key
     );
     msg.isRead = true;
+    if (verifiedTemplateKey) msg.templateKey = verifiedTemplateKey;
 
     let verdict = null;
     if (retriage) {
@@ -1111,10 +1121,39 @@ export class OaService {
   }
 
   /**
+   * 为已有完整正文缓存的邮件回填「标题模板 + 正文指纹」的 verified template_key（幂等）。
+   * 确保只有正文内容真正相同的重复告警才折叠为同一组，不同节点/内容分开展示。
+   */
+  backfillVerifiedMailTemplates() {
+    const rows = this.store.all(
+      `SELECT m.message_guid, m.type_name, m.title, m.content_text, m.from_user, m.template_key, d.full_body
+       FROM oa_messages m
+       JOIN oa_mail_details d ON d.message_guid = m.message_guid
+       WHERE COALESCE(d.full_body, '') <> '' AND COALESCE(m.template_key, '') NOT LIKE '%:b:%'`
+    );
+    let updated = 0;
+    this.store.transaction(() => {
+      for (const row of rows) {
+        const base = row.template_key || computeTemplateKey({
+          typeName: row.type_name,
+          title: row.title,
+          contentText: row.content_text,
+          fromUser: row.from_user
+        });
+        const nextKey = withBodyTemplateKey(base, row.full_body);
+        if (!nextKey || nextKey === String(row.template_key || '')) continue;
+        this.store.run('UPDATE oa_messages SET template_key = ? WHERE message_guid = ?', nextKey, row.message_guid);
+        updated += 1;
+      }
+    });
+    return { scanned: rows.length, updated };
+  }
+
+  /**
    * 待研判消息：
    * 1) 未研判或 content_hash 与已缓存研判不一致；
-   * 2) 开启邮件深度解析后，尚无 oa_mail_details 缓存的未读邮件（未手动 done/ignored；
-   *    同源重复监控模板仅补抓最新 1 封，避免重复开窗）。
+   * 2) 开启邮件深度解析后，所有尚无 oa_mail_details 缓存的未读邮件（未手动 done/ignored），
+   *    即使是同标题的重复监控邮件也逐封纳入队列读取详情，核验正文内容是否真正一致后再折叠。
    */
   pendingMessages({ limit = 50, force = false } = {}) {
     const rows = this.store.all(
@@ -1133,38 +1172,21 @@ export class OaService {
     const deepFetchReady =
       Boolean(this.config && this.config.oaMailDeepFetchEnabled !== false) &&
       Boolean(ad && typeof ad.fetchMailDetail === 'function');
-    const seenMonitorTemplates = new Set();
     const pending = [];
     for (const row of rows) {
       const msg = this.messageFromRow(row);
-      const isMonitor = isSystemBotOrAlarmRow(msg);
-      const tk = msg.templateKey || (isMonitor ? computeTemplateKey(msg) : '');
       const hasDetail = Boolean(Number(row.detail_fetched_at) > 0);
-      if (isMonitor && tk && hasDetail) {
-        seenMonitorTemplates.add(tk);
-      }
-
       const changed = !row.verdict_guid || hashes[row.message_guid] !== row.content_hash;
-      let needsDetailBackfill = false;
-      if (
+      const needsDetailBackfill =
         !changed &&
         deepFetchReady &&
         !hasDetail &&
         !msg.isRead &&
         isMailDetailUrl(msg.linkUrl) &&
-        !['done', 'ignored'].includes(String(row.verdict_status || ''))
-      ) {
-        if (isMonitor && tk) {
-          if (!seenMonitorTemplates.has(tk)) {
-            seenMonitorTemplates.add(tk);
-            needsDetailBackfill = true;
-          }
-        } else {
-          needsDetailBackfill = true;
-        }
-      }
+        !['done', 'ignored'].includes(String(row.verdict_status || ''));
 
       if (!force && !changed && !needsDetailBackfill) continue;
+      if (needsDetailBackfill) msg._detailBackfillOnly = true;
       pending.push(msg);
       if (pending.length >= limit) break;
     }
@@ -1309,54 +1331,51 @@ export class OaService {
       const deepFetchLimit = Math.min(Math.max(Number((this.config && this.config.oaMailDeepFetchLimit) || 15), 1), 50);
       const ad = this.adapter();
       const canFetchMailDetail = deepFetchEnabled && ad && typeof ad.fetchMailDetail === 'function';
-      // 同一轮研判中，同源重复监控模板只抓取最新 1 封邮件详情，避免对一天 4 封重复告警反复开隐藏窗口
-      const fetchedMonitorTemplates = new Set();
 
       for (const msg of candidates) {
         const me = this.resolveCurrentUser(msg);
         let mailDetail = this.getMailDetail(msg.messageGuid, me);
         const isMailUrl = isMailDetailUrl(msg.linkUrl);
-        if (
-          canFetchMailDetail &&
-          isMailUrl &&
-          (!mailDetail || !mailDetail.fetchedAt) &&
-          mailDetailsFetched < deepFetchLimit
-        ) {
-          const isGroupableMonitor = isSystemBotOrAlarmRow(msg);
-          const tk = msg.templateKey || computeTemplateKey(msg);
-          if (isGroupableMonitor && tk && fetchedMonitorTemplates.has(tk)) {
-            // 同组较旧的重复监控邮件无需再开窗口，直接复用规则折叠
-          } else {
-            try {
-              const rawDetail = await ad.fetchMailDetail(msg.linkUrl);
-              if (rawDetail && rawDetail.ok !== false) {
-                mailDetail = analyzeMailDetail({ ...rawDetail, fetchedAt: this.now() }, msg, me);
-                this.saveMailDetail(mailDetail);
-                // 后台已真实加载邮件详情页（OA 服务端会标已读），同步更新本地 is_read
-                this.store.run(
-                  'UPDATE oa_messages SET is_read = 1, updated_at = ? WHERE message_guid = ?',
-                  this.now(),
-                  msg.messageGuid
-                );
-                msg.isRead = true;
-                mailDetailsFetched += 1;
-                if (isGroupableMonitor && tk) fetchedMonitorTemplates.add(tk);
-              } else {
-                const errText = String((rawDetail && rawDetail.error) || '读取邮件详情失败');
-                this.saveMailDetail(
-                  analyzeMailDetail({ error: errText, fetchedAt: this.now() }, msg, me)
-                );
-                this.logger.warn(`OA 邮件深度解析失败（${msg.messageGuid}）：${errText}`);
-              }
-            } catch (err) {
-              const errText = err instanceof Error ? err.message : String(err);
+        const needsDetailFetch = canFetchMailDetail && isMailUrl && (!mailDetail || !mailDetail.fetchedAt);
+        // 仅用于补抓详情的存量未读邮件：达到本轮抓取上限后留待下一轮，不空跑 AI
+        if (msg._detailBackfillOnly && !force && needsDetailFetch && mailDetailsFetched >= deepFetchLimit) {
+          continue;
+        }
+        if (needsDetailFetch && mailDetailsFetched < deepFetchLimit) {
+          try {
+            const rawDetail = await ad.fetchMailDetail(msg.linkUrl);
+            if (rawDetail && rawDetail.ok !== false) {
+              mailDetail = analyzeMailDetail({ ...rawDetail, fetchedAt: this.now() }, msg, me);
+              this.saveMailDetail(mailDetail);
+              const verifiedTemplateKey = withBodyTemplateKey(
+                msg.templateKey || computeTemplateKey(msg),
+                mailDetail.fullBody
+              );
+              // 后台已真实加载邮件详情页（OA 服务端会标已读），同步更新本地 is_read 与正文校验后的 template_key
+              this.store.run(
+                'UPDATE oa_messages SET is_read = 1, template_key = ?, updated_at = ? WHERE message_guid = ?',
+                verifiedTemplateKey || msg.templateKey || '',
+                this.now(),
+                msg.messageGuid
+              );
+              msg.isRead = true;
+              if (verifiedTemplateKey) msg.templateKey = verifiedTemplateKey;
+              mailDetailsFetched += 1;
+            } else {
+              const errText = String((rawDetail && rawDetail.error) || '读取邮件详情失败');
               this.saveMailDetail(
                 analyzeMailDetail({ error: errText, fetchedAt: this.now() }, msg, me)
               );
-              this.logger.warn(
-                `OA 邮件深度解析失败（${msg.messageGuid}），降级使用消息列表摘要：${errText}`
-              );
+              this.logger.warn(`OA 邮件深度解析失败（${msg.messageGuid}）：${errText}`);
             }
+          } catch (err) {
+            const errText = err instanceof Error ? err.message : String(err);
+            this.saveMailDetail(
+              analyzeMailDetail({ error: errText, fetchedAt: this.now() }, msg, me)
+            );
+            this.logger.warn(
+              `OA 邮件深度解析失败（${msg.messageGuid}），降级使用消息列表摘要：${errText}`
+            );
           }
         }
 

@@ -219,10 +219,24 @@ try {
   assert.ok(prompt.includes('最新邮件反馈'));
   assert.ok(prompt.includes('@测试工程师(研发二部)'));
 
-  // 5. OaService 端到端：深度抓取缓存（同组重复监控只抓最新 1 封）、二级下钻明细、整组完成与模板静音
+  // 5. OaService 端到端：同标题重复监控逐封深度抓取、正文指纹校验（相同折叠/不同拆开）、二级下钻与分批上限
   const store = await openStore(dbFile);
   let detailFetchCalls = 0;
+  let aiCallCount = 0;
   const fakeFixtures = [
+    {
+      messageguid: 'mon-a-4',
+      typeguid: 't-mail',
+      typeName: '邮件通知',
+      title: '【系统检测-运维监控类】内存/CPU不足重大异常提醒(2026-12-18 21:15:01)',
+      messagecontent: '节点异常提醒',
+      fromusername: '监控系统',
+      targetuserid: 'uid-me-001',
+      targetusername: '测试工程师(研发二部)',
+      sendtime: '2026-12-18 21:15:01',
+      status: 0,
+      linkurl: 'https://oa.example.local/OA9/oa9/mail/mailreceivedetail?detailguid=d-a4&messageGuid=mon-a-4'
+    },
     {
       messageguid: 'mon-a-3',
       typeguid: 't-mail',
@@ -269,20 +283,33 @@ try {
       return { ok: true, mode: 'mock', patched: true, supportsMailDetail: true, missingTools: [], error: '' };
     },
     async listTypes() {
-      return [{ id: 't-mail', name: '邮件通知', unread: 3 }];
+      return [{ id: 't-mail', name: '邮件通知', unread: 4 }];
     },
     async listMessages() {
       return { list: fakeFixtures.map((r) => normalizeOaMessage(r)), total: fakeFixtures.length, hasMore: false };
     },
-    async fetchMailDetail() {
+    async fetchMailDetail(linkUrl) {
       detailFetchCalls += 1;
+      if (String(linkUrl || '').includes('d-a4')) {
+        return {
+          ok: true,
+          toUsers: [{ id: 'uid-me-001', name: '测试工程师(研发二部)' }],
+          ccUsers: [],
+          labels: ['运维监控'],
+          attachments: [],
+          fullBodyText: '示范交易系统节点 10.0.0.88 CPU 持续 100% 满载，服务接口超时，请立即扩容。时间：2026-12-18 21:15:01',
+          feedbacks: []
+        };
+      }
+      const pct = String(linkUrl || '').includes('d-a2') ? '98.5%' : '99%';
+      const time = String(linkUrl || '').includes('d-a1') ? '2026-12-18 16:15:01' : '2026-12-18 20:15:01';
       return {
         ok: true,
         toUsers: [{ id: 'uid-me-001', name: '测试工程师(研发二部)' }],
         ccUsers: [],
         labels: ['运维监控'],
         attachments: [],
-        fullBodyText: '示范交易系统节点 10.0.0.21 内存连续2小时使用率99%，即将爆满，请排查缓存泄漏。',
+        fullBodyText: `示范交易系统节点 10.0.0.21 内存连续2小时使用率${pct}，即将爆满，请排查缓存泄漏。时间：${time}`,
         feedbacks: []
       };
     }
@@ -290,28 +317,46 @@ try {
   const fakeLlm = {
     available: () => true,
     async complete() {
+      aiCallCount += 1;
       return JSON.stringify({
         priority: 'P1',
         category: 'mail',
         reason: '示范交易系统运维监控重大告警，命中负责项目',
         ddlAt: 0,
-        actionSummary: '示范交易系统 10.0.0.21 节点内存连续2小时达99%，建议排查缓存泄漏',
+        actionSummary: '示范交易系统监控告警，请及时排查处理',
         confidence: 0.92
       });
     }
   };
 
+  // 先把单轮抓取上限设为 2，验证 4 封未读分两轮全部逐封抓完，且同标题不同正文不误合并
+  cfg.oaMailDeepFetchLimit = 2;
   const oa = new OaService({ store, config: cfg, adapter: fakeAdapter, llm: fakeLlm, logger: { warn() {}, info() {} } });
   await oa.syncOnce({ force: true });
-  const triageRes = await oa.triage({ limit: 20 });
-  assert.equal(triageRes.processed, 3);
-  assert.equal(detailFetchCalls, 1, '同源重复监控模板同批应只深度抓取最新 1 封邮件');
+  const round1 = await oa.triage({ limit: 20 });
+  assert.equal(round1.mailDetailsFetched, 2, '第 1 轮应按上限抓取 2 封未读邮件详情');
+  assert.equal(detailFetchCalls, 2);
+
+  const aiCallsAfterRound1 = aiCallCount;
+  const round2 = await oa.triage({ limit: 20 });
+  assert.equal(round2.mailDetailsFetched, 2, '第 2 轮应继续逐封补抓剩余 2 封同标题未读邮件');
+  assert.equal(detailFetchCalls, 4, '4 封未读邮件应全部逐封读取详情并校验内容');
+  assert.equal(aiCallCount - aiCallsAfterRound1, 2, '第 2 轮只对新补抓的 2 封跑 AI，不重复空跑');
+
+  const readStates = store.all("SELECT is_read FROM oa_messages WHERE message_guid IN ('mon-a-1','mon-a-2','mon-a-3','mon-a-4')");
+  assert.ok(readStates.every((r) => Number(r.is_read) === 1), '4 封未读邮件逐封读取后均应更新为已读');
+
+  // 再次同步同列表时，已校验的正文 template_key 不应被列表同步覆盖回纯标题键
+  await oa.syncOnce({ force: true });
 
   const list = oa.listMessages({ groupByTemplate: true, limit: 20 });
-  assert.equal(list.items.length, 1, '3 封重复监控邮件应聚合成 1 张主卡片');
-  assert.equal(list.items[0].collapsedCount, 2);
-  assert.equal(list.items[0].groupTitle, '【系统检测-运维监控类】内存/CPU不足重大异常提醒');
-  assert.equal(list.items[0].hasMailDetail, true);
+  assert.equal(list.items.length, 2, '3 封正文相同应折叠为 1 张，第 4 封不同节点正文应独立为第 2 张卡片');
+  const diffNodeCard = list.items.find((i) => i.messageGuid === 'mon-a-4');
+  const sameNodeCard = list.items.find((i) => i.messageGuid === 'mon-a-3');
+  assert.ok(diffNodeCard && diffNodeCard.collapsedCount === 0, '不同节点告警不应被同标题折叠');
+  assert.ok(sameNodeCard && sameNodeCard.collapsedCount === 2, '正文实质相同的 3 封告警应折叠为 1 张主卡片');
+  assert.equal(sameNodeCard.groupTitle, '【系统检测-运维监控类】内存/CPU不足重大异常提醒');
+  assert.equal(sameNodeCard.hasMailDetail, true);
 
   const group = oa.getMessageGroup('mon-a-3');
   assert.equal(group.isGrouped, true);
@@ -321,11 +366,13 @@ try {
   assert.ok(group.items[2].title.includes('16:15:01'));
   assert.ok(group.mailDetail && group.mailDetail.fullBody.includes('缓存泄漏'));
 
-  // 整组标记完成
+  // 整组标记完成只影响同正文组（3 封），不影响不同正文的 mon-a-4
   const grpDone = oa.updateGroupVerdict({ templateKey: group.templateKey, action: 'done' });
   assert.equal(grpDone.updated, 3);
   const afterDone = store.all("SELECT followup_status FROM oa_verdicts WHERE message_guid IN ('mon-a-1','mon-a-2','mon-a-3')");
   assert.ok(afterDone.every((r) => r.followup_status === 'done'));
+  const mon4Status = store.get("SELECT followup_status FROM oa_verdicts WHERE message_guid = 'mon-a-4'");
+  assert.notEqual(mon4Status.followup_status, 'done', '整组完成同正文告警不应误关闭不同节点的告警');
 
   // 6. EpointMsg 补丁 fetch_oa_mail_detail 幂等注入检查
   const toolsPatch = PATCHES.find((p) => p.file === '/src/modules/mcp/mcp-tools.js');

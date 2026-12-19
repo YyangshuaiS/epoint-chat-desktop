@@ -8,6 +8,8 @@
  * - 与 oa_mail_details 表的行结构双向转换
  */
 
+import { createHash } from 'node:crypto';
+
 export const MAIL_TYPES = ['monitor', 'rectify', 'feedback', 'collab', 'work_remind', 'broadcast'];
 
 export const MAIL_TYPE_LABELS = {
@@ -243,4 +245,34 @@ export function mailDetailFromRow(row, me = {}) {
     fetchedAt: Number(row.fetched_at) || 0,
     error: String(row.error || '')
   };
+}
+
+/**
+ * 基于邮件真实正文计算内容指纹（用于确认“标题相同且正文内容确实相同”才折叠）。
+ *
+ * 刻意去除易变的时间戳、日期与浮动百分比数值，但保留项目名称、服务器 IP/主机名、
+ * 异常类型、规则名称与具体故障描述——不同节点或不同项目的同类标题告警会得到不同指纹。
+ */
+export function computeMailBodySignature(fullBody) {
+  const raw = String(fullBody || '').trim();
+  if (!raw) return '';
+  const normalized = raw
+    .slice(0, 4000)
+    .replace(/\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?/g, '<DATE>')
+    .replace(/\d{1,2}:\d{2}(?::\d{2})?/g, '<TIME>')
+    .replace(/\b\d+(?:\.\d+)?%/g, '<PCT>')
+    .replace(/[（(]\s*<DATE>(?:\s*<TIME>)?\s*[）)]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (!normalized) return '';
+  return createHash('sha1').update(normalized).digest('hex').slice(0, 10);
+}
+
+/** 将标题模板键与正文内容指纹组合，幂等且保留原始模板前缀。 */
+export function withBodyTemplateKey(baseTemplateKey, fullBody) {
+  const base = String(baseTemplateKey || '').replace(/:b:[0-9a-f]+$/i, '').trim();
+  if (!base) return '';
+  const sig = computeMailBodySignature(fullBody);
+  return sig ? `${base}:b:${sig}` : base;
 }
