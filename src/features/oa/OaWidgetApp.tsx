@@ -61,10 +61,30 @@ import { WorkbenchTodoFeed, isActionableTodo } from './widget/WorkbenchTodoFeed'
 type WidgetTab = 'oa' | 'workbench';
 type WidgetTheme = 'light' | 'dark';
 type DrawerKey = 'auto' | 'filtered' | null;
+type PriorityTier = 'P0' | 'P1' | 'P2';
+type PriorityFilter = 'ALL' | PriorityTier;
 
 const WIDGET_TAB_STORAGE_KEY = 'oa-widget-tab';
 const WIDGET_THEME_STORAGE_KEY = 'oa-widget-theme';
+const WIDGET_COLLAPSED_TIERS_KEY = 'oa-widget-collapsed-tiers';
 const APP_THEME_STORAGE_KEY = 'epcp-theme';
+
+function readInitialCollapsedTiers(): Record<PriorityTier, boolean> {
+  const fallback: Record<PriorityTier, boolean> = { P0: false, P1: false, P2: false };
+  try {
+    const raw = localStorage.getItem(WIDGET_COLLAPSED_TIERS_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return fallback;
+    return {
+      P0: Boolean(parsed.P0),
+      P1: Boolean(parsed.P1),
+      P2: Boolean(parsed.P2)
+    };
+  } catch {
+    return fallback;
+  }
+}
 
 const SECTIONS: Array<{
   key: 'P0' | 'P1' | 'P2';
@@ -162,6 +182,10 @@ export function OaWidgetApp() {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [openDrawer, setOpenDrawer] = useState<DrawerKey>(null);
+  const [priorityFilter, setPriorityFilter] = useState<PriorityFilter>('ALL');
+  const [collapsedTiers, setCollapsedTiers] = useState<Record<PriorityTier, boolean>>(() =>
+    readInitialCollapsedTiers()
+  );
   const [selectedGroupGuid, setSelectedGroupGuid] = useState('');
   const [groupData, setGroupData] = useState<OaMailGroupData | null>(null);
   const [loadingGroup, setLoadingGroup] = useState(false);
@@ -311,6 +335,45 @@ export function OaWidgetApp() {
     () => todos.filter(isActionableTodo).length,
     [todos]
   );
+  const nonEmptyTiers = useMemo(
+    () => SECTIONS.filter((s) => grouped[s.key].length > 0).map((s) => s.key),
+    [grouped]
+  );
+  const allTiersCollapsed =
+    nonEmptyTiers.length > 0 && nonEmptyTiers.every((key) => collapsedTiers[key]);
+
+  useEffect(() => {
+    if (priorityFilter !== 'ALL' && grouped[priorityFilter].length === 0) {
+      setPriorityFilter('ALL');
+    }
+  }, [priorityFilter, grouped]);
+
+  const persistCollapsedTiers = (next: Record<PriorityTier, boolean>) => {
+    try {
+      localStorage.setItem(WIDGET_COLLAPSED_TIERS_KEY, JSON.stringify(next));
+    } catch {
+      /* ignore storage errors */
+    }
+  };
+
+  const toggleTierCollapsed = (tier: PriorityTier) => {
+    setCollapsedTiers((prev) => {
+      const next = { ...prev, [tier]: !prev[tier] };
+      persistCollapsedTiers(next);
+      return next;
+    });
+  };
+
+  const handleToggleAllTiers = () => {
+    const collapseAll = !allTiersCollapsed;
+    const next: Record<PriorityTier, boolean> = {
+      P0: collapseAll,
+      P1: collapseAll,
+      P2: collapseAll
+    };
+    setCollapsedTiers(next);
+    persistCollapsedTiers(next);
+  };
   const currentMode = widgetState?.mode || 'pin';
   const isSyncing = busy === 'sync-oa' || busy === 'scan-todos';
 
@@ -693,6 +756,67 @@ export function OaWidgetApp() {
                 </Tooltip>
               </TabsList>
             </Tabs>
+
+            {/* OA 分级快速切换与一键收起/展开条 */}
+            {activeTab === 'oa' && !selectedGroupGuid && messages.length > 0 ? (
+              <div className="mt-1.5 flex items-center gap-1">
+                <div className="flex min-w-0 flex-1 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setPriorityFilter('ALL')}
+                    className={cn(
+                      'inline-flex h-6 items-center gap-1 rounded-md px-1.5 type-widget-meta transition-colors cursor-pointer',
+                      priorityFilter === 'ALL'
+                        ? 'bg-secondary font-medium text-foreground'
+                        : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+                    )}
+                  >
+                    <span>全部</span>
+                    <span className="type-widget-mono opacity-80">{messages.length}</span>
+                  </button>
+                  {SECTIONS.map((sec) => {
+                    const count = grouped[sec.key].length;
+                    const active = priorityFilter === sec.key;
+                    return (
+                      <button
+                        key={sec.key}
+                        type="button"
+                        disabled={count === 0}
+                        onClick={() => setPriorityFilter(active ? 'ALL' : sec.key)}
+                        className={cn(
+                          'inline-flex h-6 items-center gap-1 rounded-md px-1.5 type-widget-meta transition-colors',
+                          count === 0
+                            ? 'cursor-not-allowed opacity-40 text-muted-foreground'
+                            : 'cursor-pointer',
+                          active
+                            ? sec.key === 'P0'
+                              ? 'bg-signal-p0-soft font-medium text-signal-p0'
+                              : sec.key === 'P1'
+                                ? 'bg-signal-p1-soft font-medium text-signal-p1'
+                                : 'bg-signal-p2-soft font-medium text-signal-p2'
+                            : count > 0
+                              ? 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+                              : ''
+                        )}
+                      >
+                        <span className={cn('size-1.5 shrink-0 rounded-full', sec.dotClass)} />
+                        <span>{sec.key}</span>
+                        <span className="type-widget-mono">{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {priorityFilter === 'ALL' && nonEmptyTiers.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={handleToggleAllTiers}
+                    className="shrink-0 rounded-md px-1.5 py-0.5 type-widget-meta text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors cursor-pointer"
+                  >
+                    {allTiersCollapsed ? '全部展开' : '全部收起'}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
           </div>
 
           {/* Zone 3: Conditional Dismissible Error Strip */}
@@ -769,24 +893,63 @@ export function OaWidgetApp() {
                     </Button>
                   </div>
                 ) : (
-                  <div className="flex flex-col gap-3.5">
+                  <div className="flex flex-col gap-3">
                     {SECTIONS.map((section) => {
+                      if (priorityFilter !== 'ALL' && priorityFilter !== section.key) return null;
                       const list = grouped[section.key];
                       if (!list.length) return null;
+                      const isExpanded = priorityFilter !== 'ALL' || !collapsedTiers[section.key];
                       return (
-                        <section key={section.key} className="flex flex-col gap-2">
-                          <div className="flex items-center gap-1.5 px-0.5">
-                            <span
-                              className={cn('size-1.5 shrink-0 rounded-full', section.dotClass)}
-                            />
-                            <span className={cn('type-widget-section', section.labelClass)}>
-                              {section.label}
-                            </span>
-                            <span className="type-widget-mono text-muted-foreground">
-                              {list.length}
-                            </span>
-                          </div>
+                        <Collapsible
+                          key={section.key}
+                          open={isExpanded}
+                          onOpenChange={() => {
+                            if (priorityFilter === 'ALL') toggleTierCollapsed(section.key);
+                          }}
+                          className="flex flex-col gap-2"
+                        >
+                          <CollapsibleTrigger asChild>
+                            <button
+                              type="button"
+                              className={cn(
+                                'group flex w-full items-center gap-1.5 rounded-lg border px-1.5 py-1 text-left transition-colors',
+                                priorityFilter === 'ALL'
+                                  ? 'cursor-pointer border-transparent hover:border-border hover:bg-muted/50'
+                                  : 'cursor-default border-transparent',
+                                !isExpanded && 'border-border/80 bg-card/70'
+                              )}
+                            >
+                              {priorityFilter === 'ALL' ? (
+                                isExpanded ? (
+                                  <ChevronDown
+                                    className="size-3.5 shrink-0 text-muted-foreground"
+                                    strokeWidth={1.75}
+                                  />
+                                ) : (
+                                  <ChevronRight
+                                    className="size-3.5 shrink-0 text-muted-foreground"
+                                    strokeWidth={1.75}
+                                  />
+                                )
+                              ) : null}
+                              <span
+                                className={cn('size-1.5 shrink-0 rounded-full', section.dotClass)}
+                              />
+                              <span className={cn('type-widget-section', section.labelClass)}>
+                                {section.label}
+                              </span>
+                              <span className="type-widget-mono text-muted-foreground">
+                                {list.length}
+                              </span>
+                              {priorityFilter === 'ALL' ? (
+                                <span className="ml-auto type-widget-meta text-muted-foreground/80 group-hover:text-foreground">
+                                  {isExpanded ? '收起' : '展开'}
+                                </span>
+                              ) : null}
+                            </button>
+                          </CollapsibleTrigger>
 
+                          <CollapsibleContent className="flex flex-col gap-2">
                           {list.map((msg) => {
                             const ddl = formatDdl(msg.ddlAt, now);
                             const mailRead = isMailReadTracking(msg);
@@ -1014,7 +1177,8 @@ export function OaWidgetApp() {
                               </Card>
                             );
                           })}
-                        </section>
+                          </CollapsibleContent>
+                        </Collapsible>
                       );
                     })}
                   </div>

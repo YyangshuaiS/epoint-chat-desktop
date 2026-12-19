@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Link2,
   ListChecks,
   Monitor,
@@ -36,6 +38,34 @@ import {
 } from './oaUi';
 
 type OaTab = 'triage' | 'rules' | 'auto' | 'diag';
+type OaTierKey = 'P0' | 'P1' | 'P2' | 'OTHER';
+
+const OA_VIEW_COLLAPSED_KEY = 'oa-view-collapsed-tiers';
+
+const OA_TIER_SECTIONS: Array<{ key: OaTierKey; label: string; color: string }> = [
+  { key: 'P0', label: 'P0 紧急必办', color: 'var(--danger)' },
+  { key: 'P1', label: 'P1 重要关注', color: 'var(--warning)' },
+  { key: 'P2', label: 'P2 一般提醒', color: 'var(--brand)' },
+  { key: 'OTHER', label: '已过滤 / 其他', color: 'var(--text-muted)' }
+];
+
+function readInitialOaViewCollapsed(): Record<OaTierKey, boolean> {
+  const fallback: Record<OaTierKey, boolean> = { P0: false, P1: false, P2: false, OTHER: false };
+  try {
+    const raw = localStorage.getItem(OA_VIEW_COLLAPSED_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return fallback;
+    return {
+      P0: Boolean(parsed.P0),
+      P1: Boolean(parsed.P1),
+      P2: Boolean(parsed.P2),
+      OTHER: Boolean(parsed.OTHER)
+    };
+  } catch {
+    return fallback;
+  }
+}
 
 const SUB_TABS: Array<{ id: OaTab; label: string; icon: typeof ListChecks }> = [
   { id: 'triage', label: '待办归纳', icon: ListChecks },
@@ -104,6 +134,10 @@ export function OaView() {
   const notify = useAppStore((s) => s.notify);
   const oa = useOaStore();
   const [tab, setTab] = useState<OaTab>('triage');
+  const [priorityFilter, setPriorityFilter] = useState<'ALL' | 'P0' | 'P1' | 'P2'>('ALL');
+  const [collapsedTiers, setCollapsedTiers] = useState<Record<OaTierKey, boolean>>(() =>
+    readInitialOaViewCollapsed()
+  );
   const [now, setNow] = useState(Date.now());
   const [ruleForm, setRuleForm] = useState({
     kind: 'sender_allow',
@@ -133,15 +167,78 @@ export function OaView() {
     });
   }, [messages, filters.typeName, filters.keyword]);
 
-  const visibleMessages = useMemo(() => {
-    const list = byTypeAndKeyword.filter((msg) => {
+  const statusFilteredMessages = useMemo(() => {
+    return byTypeAndKeyword.filter((msg) => {
       if (filters.status === 'pending') return isActiveOaMessage(msg);
       if (filters.status === 'done') return isDoneOaMessage(msg);
       if (filters.status === 'filtered') return isFilteredOaMessage(msg);
       return true;
     });
-    return sortMessages(list);
   }, [byTypeAndKeyword, filters.status]);
+
+  const priorityCounts = useMemo(() => {
+    const counts = { ALL: statusFilteredMessages.length, P0: 0, P1: 0, P2: 0 };
+    for (const msg of statusFilteredMessages) {
+      if (msg.priority === 'P0') counts.P0 += 1;
+      else if (msg.priority === 'P1') counts.P1 += 1;
+      else if (msg.priority === 'P2') counts.P2 += 1;
+    }
+    return counts;
+  }, [statusFilteredMessages]);
+
+  const visibleMessages = useMemo(() => {
+    const list =
+      priorityFilter === 'ALL'
+        ? statusFilteredMessages
+        : statusFilteredMessages.filter((msg) => msg.priority === priorityFilter);
+    return sortMessages(list);
+  }, [statusFilteredMessages, priorityFilter]);
+
+  const groupedVisible = useMemo(() => {
+    const groups: Record<OaTierKey, OaMessage[]> = { P0: [], P1: [], P2: [], OTHER: [] };
+    for (const msg of visibleMessages) {
+      if (msg.priority === 'P0') groups.P0.push(msg);
+      else if (msg.priority === 'P1') groups.P1.push(msg);
+      else if (msg.priority === 'P2') groups.P2.push(msg);
+      else groups.OTHER.push(msg);
+    }
+    return groups;
+  }, [visibleMessages]);
+
+  const nonEmptyTierKeys = useMemo(
+    () => OA_TIER_SECTIONS.filter((s) => groupedVisible[s.key].length > 0).map((s) => s.key),
+    [groupedVisible]
+  );
+  const allTiersCollapsed =
+    nonEmptyTierKeys.length > 0 && nonEmptyTierKeys.every((key) => collapsedTiers[key]);
+
+  const persistCollapsedTiers = (next: Record<OaTierKey, boolean>) => {
+    try {
+      localStorage.setItem(OA_VIEW_COLLAPSED_KEY, JSON.stringify(next));
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const toggleTierCollapsed = (key: OaTierKey) => {
+    setCollapsedTiers((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      persistCollapsedTiers(next);
+      return next;
+    });
+  };
+
+  const handleToggleAllTiers = () => {
+    const collapseAll = !allTiersCollapsed;
+    const next: Record<OaTierKey, boolean> = {
+      P0: collapseAll,
+      P1: collapseAll,
+      P2: collapseAll,
+      OTHER: collapseAll
+    };
+    setCollapsedTiers(next);
+    persistCollapsedTiers(next);
+  };
 
   useEffect(() => {
     if (!visibleMessages.length) return;
@@ -427,6 +524,39 @@ export function OaView() {
               </div>
               <div>
                 <div className="text-[11px] font-medium mb-1.5" style={{ color: 'var(--text-muted)' }}>
+                  优先级分级
+                </div>
+                <div className="space-y-0.5">
+                  {(
+                    [
+                      { id: 'ALL', label: '全部级别' },
+                      { id: 'P0', label: 'P0 紧急必办' },
+                      { id: 'P1', label: 'P1 重要关注' },
+                      { id: 'P2', label: 'P2 一般提醒' }
+                    ] as const
+                  ).map((item) => {
+                    const active = priorityFilter === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        onClick={() => setPriorityFilter(item.id)}
+                        className="w-full h-7 px-2 rounded-md flex items-center justify-between text-[12px] cursor-pointer"
+                        style={{
+                          backgroundColor: active ? 'var(--brand-soft)' : 'transparent',
+                          color: active ? 'var(--brand)' : 'var(--text-secondary)'
+                        }}
+                      >
+                        <span>{item.label}</span>
+                        <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                          {priorityCounts[item.id]}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] font-medium mb-1.5" style={{ color: 'var(--text-muted)' }}>
                   处理状态
                 </div>
                 <div className="space-y-0.5">
@@ -457,95 +587,200 @@ export function OaView() {
               </div>
             </aside>
 
-            {/* 卡片列表 */}
+            {/* 卡片列表（支持 P0/P1/P2 分页切换与分组展开/收起） */}
             <div
-              className="w-[360px] shrink-0 border-r overflow-y-auto p-2.5 space-y-2"
+              className="w-[360px] shrink-0 border-r flex flex-col min-h-0"
               style={{ backgroundColor: 'var(--bg-base)', borderColor: 'var(--border-subtle)' }}
             >
-              {oa.loading && !messages.length ? (
-                <div className="py-16 text-center text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                  正在加载 OA 消息…
-                </div>
-              ) : !visibleMessages.length ? (
-                <div className="py-16 text-center text-[12px] space-y-1" style={{ color: 'var(--text-muted)' }}>
-                  <div>当前筛选条件下暂无消息</div>
-                  <div className="text-[11px]">可点击「同步并研判」拉取最新消息中心数据</div>
-                </div>
-              ) : (
-                visibleMessages.map((msg) => {
-                  const meta = priorityMeta(msg.priority);
-                  const isSelected = msg.messageGuid === selectedGuid;
-                  const ddl = formatDdl(msg.ddlAt, now);
-                  return (
+              {statusFilteredMessages.length > 0 ? (
+                <div
+                  className="shrink-0 px-2.5 py-1.5 border-b flex items-center gap-1"
+                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                >
+                  <div className="flex items-center gap-1 flex-1 min-w-0">
+                    {(
+                      [
+                        { id: 'ALL', label: '全部', color: 'var(--text-primary)' },
+                        { id: 'P0', label: 'P0', color: 'var(--danger)' },
+                        { id: 'P1', label: 'P1', color: 'var(--warning)' },
+                        { id: 'P2', label: 'P2', color: 'var(--brand)' }
+                      ] as const
+                    ).map((pill) => {
+                      const count = priorityCounts[pill.id];
+                      const active = priorityFilter === pill.id;
+                      const disabled = pill.id !== 'ALL' && count === 0;
+                      return (
+                        <button
+                          key={pill.id}
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => setPriorityFilter(active && pill.id !== 'ALL' ? 'ALL' : pill.id)}
+                          className="inline-flex items-center gap-1 h-6 px-1.5 rounded text-[11px] transition-colors disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                          style={{
+                            backgroundColor: active ? 'var(--brand-soft)' : 'transparent',
+                            color: active ? 'var(--brand)' : 'var(--text-secondary)',
+                            fontWeight: active ? 600 : 400
+                          }}
+                        >
+                          {pill.id !== 'ALL' ? (
+                            <span
+                              className="w-1.5 h-1.5 rounded-full shrink-0"
+                              style={{ backgroundColor: pill.color }}
+                            />
+                          ) : null}
+                          <span>{pill.label}</span>
+                          <span className="tabular-nums text-[10.5px] opacity-80">{count}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {priorityFilter === 'ALL' && nonEmptyTierKeys.length > 0 ? (
                     <button
-                      key={msg.messageGuid}
-                      onClick={() => oa.selectMessage(msg.messageGuid)}
-                      className="w-full text-left rounded-lg border border-l-[3px] p-2.5 space-y-1 cursor-pointer transition-colors"
-                      style={{
-                        backgroundColor: isSelected ? 'var(--bg-surface)' : 'var(--bg-surface)',
-                        borderColor: isSelected ? 'var(--brand)' : 'var(--border-subtle)',
-                        borderLeftColor: meta.color
-                      }}
+                      type="button"
+                      onClick={handleToggleAllTiers}
+                      className="shrink-0 px-1.5 py-0.5 rounded text-[11px] hover:bg-[var(--bg-hover)] cursor-pointer whitespace-nowrap"
+                      style={{ color: 'var(--text-muted)' }}
                     >
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span
-                          className="text-[10px] px-1.5 py-0.5 rounded font-semibold"
-                          style={{ backgroundColor: meta.bg, color: meta.color }}
-                        >
-                          {meta.label}
-                        </span>
-                        <span
-                          className="text-[10px] px-1.5 py-0.5 rounded"
-                          style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
-                        >
-                          {msg.typeName || '未分类'}
-                        </span>
-                        {isMailReadTracking(msg) ? (
-                          <span
-                            className="text-[10px] px-1.5 py-0.5 rounded border"
-                            style={{ backgroundColor: 'var(--warning-soft)', color: 'var(--warning)', borderColor: 'var(--warning)' }}
-                          >
-                            邮件已读·持续追踪
-                          </span>
-                        ) : null}
-                        {Number(msg.collapsedCount || 0) > 0 ? (
-                          <span
-                            className="text-[10px] px-1.5 py-0.5 rounded"
-                            style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
-                          >
-                            已合并 {Number(msg.collapsedCount)} 条
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="text-[12.5px] font-semibold leading-snug">{msg.title}</div>
-                      <div className="flex items-center justify-between gap-2 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                        <span className="truncate">
-                          {msg.fromUser || '未知发件人'} · {fmtOaTime(msg.sendTime)}
-                        </span>
-                        <span
-                          className="shrink-0"
-                          style={{ color: FOLLOWUP_LABELS[String(msg.followupStatus || '')] ? 'var(--text-secondary)' : 'var(--text-muted)' }}
-                        >
-                          {FOLLOWUP_LABELS[String(msg.followupStatus || '')] || '未研判'}
-                        </span>
-                      </div>
-                      {ddl ? (
-                        <div
-                          className="text-[10.5px]"
-                          style={{ color: ddl.overdue ? 'var(--danger)' : ddl.urgent ? 'var(--warning)' : 'var(--text-muted)' }}
-                        >
-                          ⏰ {ddl.text}
-                        </div>
-                      ) : null}
-                      {msg.reason ? (
-                        <div className="text-[11px] truncate" style={{ color: 'var(--text-secondary)' }}>
-                          {msg.reason}
-                        </div>
-                      ) : null}
+                      {allTiersCollapsed ? '全部展开' : '全部收起'}
                     </button>
-                  );
-                })
-              )}
+                  ) : null}
+                </div>
+              ) : null}
+
+              <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2.5">
+                {oa.loading && !messages.length ? (
+                  <div className="py-16 text-center text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                    正在加载 OA 消息…
+                  </div>
+                ) : !visibleMessages.length ? (
+                  <div className="py-16 text-center text-[12px] space-y-1" style={{ color: 'var(--text-muted)' }}>
+                    <div>当前筛选条件下暂无消息</div>
+                    <div className="text-[11px]">可点击「同步并研判」拉取最新消息中心数据</div>
+                  </div>
+                ) : (
+                  OA_TIER_SECTIONS.map((section) => {
+                    const list = groupedVisible[section.key];
+                    if (!list.length) return null;
+                    const isExpanded = priorityFilter !== 'ALL' || !collapsedTiers[section.key];
+                    return (
+                      <div key={section.key} className="space-y-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (priorityFilter === 'ALL') toggleTierCollapsed(section.key);
+                          }}
+                          className="w-full flex items-center gap-1.5 px-2 py-1 rounded-md border text-left transition-colors hover:bg-[var(--bg-hover)] cursor-pointer"
+                          style={{
+                            backgroundColor: isExpanded ? 'transparent' : 'var(--bg-surface)',
+                            borderColor: isExpanded ? 'transparent' : 'var(--border-subtle)'
+                          }}
+                        >
+                          {priorityFilter === 'ALL' ? (
+                            isExpanded ? (
+                              <ChevronDown className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                            ) : (
+                              <ChevronRight className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                            )
+                          ) : null}
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: section.color }}
+                          />
+                          <span className="text-[11.5px] font-semibold" style={{ color: section.color }}>
+                            {section.label}
+                          </span>
+                          <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                            {list.length}
+                          </span>
+                          {priorityFilter === 'ALL' ? (
+                            <span className="ml-auto text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                              {isExpanded ? '收起' : '展开'}
+                            </span>
+                          ) : null}
+                        </button>
+
+                        {isExpanded ? (
+                          <div className="space-y-2">
+                            {list.map((msg) => {
+                              const meta = priorityMeta(msg.priority);
+                              const isSelected = msg.messageGuid === selectedGuid;
+                              const ddl = formatDdl(msg.ddlAt, now);
+                              return (
+                                <button
+                                  key={msg.messageGuid}
+                                  onClick={() => oa.selectMessage(msg.messageGuid)}
+                                  className="w-full text-left rounded-lg border border-l-[3px] p-2.5 space-y-1 cursor-pointer transition-colors"
+                                  style={{
+                                    backgroundColor: isSelected ? 'var(--bg-surface)' : 'var(--bg-surface)',
+                                    borderColor: isSelected ? 'var(--brand)' : 'var(--border-subtle)',
+                                    borderLeftColor: meta.color
+                                  }}
+                                >
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span
+                                      className="text-[10px] px-1.5 py-0.5 rounded font-semibold"
+                                      style={{ backgroundColor: meta.bg, color: meta.color }}
+                                    >
+                                      {meta.label}
+                                    </span>
+                                    <span
+                                      className="text-[10px] px-1.5 py-0.5 rounded"
+                                      style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+                                    >
+                                      {msg.typeName || '未分类'}
+                                    </span>
+                                    {isMailReadTracking(msg) ? (
+                                      <span
+                                        className="text-[10px] px-1.5 py-0.5 rounded border"
+                                        style={{ backgroundColor: 'var(--warning-soft)', color: 'var(--warning)', borderColor: 'var(--warning)' }}
+                                      >
+                                        邮件已读·持续追踪
+                                      </span>
+                                    ) : null}
+                                    {Number(msg.collapsedCount || 0) > 0 ? (
+                                      <span
+                                        className="text-[10px] px-1.5 py-0.5 rounded"
+                                        style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
+                                      >
+                                        已合并 {Number(msg.collapsedCount)} 条
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <div className="text-[12.5px] font-semibold leading-snug">{msg.title}</div>
+                                  <div className="flex items-center justify-between gap-2 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                                    <span className="truncate">
+                                      {msg.fromUser || '未知发件人'} · {fmtOaTime(msg.sendTime)}
+                                    </span>
+                                    <span
+                                      className="shrink-0"
+                                      style={{ color: FOLLOWUP_LABELS[String(msg.followupStatus || '')] ? 'var(--text-secondary)' : 'var(--text-muted)' }}
+                                    >
+                                      {FOLLOWUP_LABELS[String(msg.followupStatus || '')] || '未研判'}
+                                    </span>
+                                  </div>
+                                  {ddl ? (
+                                    <div
+                                      className="text-[10.5px]"
+                                      style={{ color: ddl.overdue ? 'var(--danger)' : ddl.urgent ? 'var(--warning)' : 'var(--text-muted)' }}
+                                    >
+                                      ⏰ {ddl.text}
+                                    </div>
+                                  ) : null}
+                                  {msg.reason ? (
+                                    <div className="text-[11px] truncate" style={{ color: 'var(--text-secondary)' }}>
+                                      {msg.reason}
+                                    </div>
+                                  ) : null}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
             </div>
 
             {/* 详情区 */}
