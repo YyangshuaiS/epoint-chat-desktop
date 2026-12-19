@@ -28,6 +28,7 @@ export interface TodoItem {
   dueAt?: number;
   messageCount?: number;
   sourceCount?: number;
+  analysisStatus?: string;
   notificationStatus?: number;
 }
 

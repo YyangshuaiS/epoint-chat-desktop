@@ -39,6 +39,7 @@ const ITEM_SYSTEM = `你是开发者的工作助理，正在判断即时通讯�
 5. 消息明显表示"已解决/已处理完"时用 resolved，并给出事项 id。对方说"好了""解决了""可以了""没问题了""搞定""已修复"这类短确认，只要指向某个候选事项，就用 resolved；但"还是不行""没解决""又报错"是否定表达，不是 resolved。
 6. 不确定时优先 merge 或 no_action，不要为了多建卡而拆事项。
 7. 若输入里 projectLocked 为 true，说明这条消息已按「配置的人员」归属到项目，project 必须原样沿用，禁止改成别的项目或给空字符串。
+8. 若当前消息只有 @某人（如"@杨帅(沈阳分公司)"）或极短指代语（如"这个看下""报错了""麻烦看下"），禁止把"@某人"或指代语原样当作 title 或 summary，必须结合 context 中同一发送人或紧邻前后消息的实际诉求/截图/链接概括出具体事项；若 context 显示对方随后已取消/忽略或问题已解决，返回 no_action 或 resolved。
 
 输出 JSON 数组，每个输入 index 一项，字段：
 - index: 输入里的 index（整数，必须唯一，一项输入一项决策）
@@ -158,24 +159,29 @@ export class ItemEngine {
       created: 0,
       merged: 0,
       resolved: 0,
+      upgraded: 0,
       waiting: 0,
       attention: 0,
       noise: 0,
       expired: 0,
       retry: 0,
-      failed: 0
+      failed: 0,
+      llmFailed: false
     };
     try {
       this.applySelfReplies(stats);
       const rows = this.pickQueue(limit, immediate);
-      if (!rows.length) return stats;
-
-      const batch = [];
-      for (const row of rows) {
-        const entry = this.prepare(row, stats, immediate);
-        if (entry) batch.push(entry);
+      if (rows.length) {
+        const batch = [];
+        for (const row of rows) {
+          const entry = this.prepare(row, stats, immediate);
+          if (entry) batch.push(entry);
+        }
+        if (batch.length) await this.decide(batch, stats);
       }
-      if (batch.length) await this.decide(batch, stats);
+      if (!stats.llmFailed) {
+        await this.upgradeDegraded({ limit: Math.min(12, Math.max(8, Math.floor(limit / 2))) }, stats);
+      }
       return stats;
     } finally {
       this.running = false;
@@ -435,6 +441,7 @@ export class ItemEngine {
       if (!results.length) throw new Error('模型没有返回数组');
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      stats.llmFailed = true;
       this.logger.warn(`事项决策失败，按责任级别兜底：${message}`);
       for (const entry of batch) {
         this.fallback(entry, message, stats);
@@ -544,11 +551,16 @@ export class ItemEngine {
   /** 模型不可用：直接找我的走规则兜底卡，其余等待重试（绝不批量造卡）。 */
   fallback(entry, reason, stats) {
     if (entry.classified.level === RESPONSIBILITY.direct) {
+      const synth = synthesizeFallbackTodo({
+        message: entry.message,
+        conversation: entry.conversation,
+        contextMessages: entry.contextMessages
+      });
       const created = this.createTodo(entry, {
         decision: 'new',
-        title: String(entry.message.text || '').replace(/\s+/g, ' ').slice(0, 20) || '待处理消息',
-        summary: String(entry.message.text || '').slice(0, 120),
-        project: entry.project ? entry.project.id : '',
+        title: synth.title,
+        summary: synth.summary,
+        project: '',
         category: 'other',
         priority: 'normal',
         topicKey: '',
@@ -604,6 +616,7 @@ export class ItemEngine {
     const projectId = lockedProjectId || String(result.project || (entry.project ? entry.project.id : '') || '');
     const projectSource = lockedProjectId ? 'member' : String(result.project || '').trim() ? 'model' : entry.project ? 'text' : '';
     const projectMember = lockedProjectId ? String(entry.projectMember || '') : '';
+    const analysisStatus = options.degraded ? 'degraded' : 'idle';
     try {
       this.store.run(
         `INSERT INTO todos (id, conversation_id, title, summary, project_id, category, priority, status, ask,
@@ -612,7 +625,7 @@ export class ItemEngine {
            snoozed_until, expired_at, analysis_status, version, notification_status,
            last_message_uid, anchor_message_uid, request_index, project_source, project_member)
          VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, NULL,
-           ?, ?, ?, ?, ?, 0, 0, 'idle', 1, ?, ?, ?, ?, ?, ?)`,
+           ?, ?, ?, ?, ?, 0, 0, ?, 1, ?, ?, ?, ?, ?, ?)`,
         id,
         conversation.id,
         String(result.title || message.text || '待处理事项').slice(0, 60),
@@ -630,6 +643,7 @@ export class ItemEngine {
         Number(message.sentTime) || now,
         Number(message.sentTime) || now,
         Number(message.sentTime) || now,
+        analysisStatus,
         Number(conversation.notification_status || 0) ? 1 : 0,
         message.uid,
         message.uid,
@@ -760,15 +774,293 @@ export class ItemEngine {
     );
   }
 
-  /** 把触发消息之前的同会话记录挂到事项，供详情和草稿使用；不增加来源消息计数。 */
+  /** 把触发消息之前（以及紧随其后的同发送人补充）同会话记录挂到事项，供详情和草稿使用；不增加来源消息计数。 */
   linkContextMessages(todoId, entry, anchorMessage) {
     const anchorTime = Number(anchorMessage.sentTime) || 0;
+    const anchorSender = String(anchorMessage.senderId || '');
     for (const context of entry.contextMessages || []) {
       const uid = context.message_uid;
       if (!uid || uid === anchorMessage.uid) continue;
-      if (Number(context.sent_time) > anchorTime) continue;
-      this.linkMessage(todoId, uid, 'context', context.sent_time, { preserveExisting: true });
+      const sentTime = Number(context.sent_time) || 0;
+      const isBefore = sentTime <= anchorTime;
+      const isCloseSameSenderAfter = sentTime > anchorTime
+        && sentTime - anchorTime <= 3 * 60 * 1000
+        && anchorSender
+        && String(context.sender_id || '') === anchorSender;
+      if (!isBefore && !isCloseSameSenderAfter) continue;
+      this.linkMessage(todoId, uid, 'context', sentTime, { preserveExisting: true });
     }
+  }
+
+  /**
+   * 离线/零模型消耗修复存量降级兜底卡（幂等）。
+   *
+   * 把之前模型不可用时落库成"@我"、截断标题或纯指代语的兜底卡，结合同会话紧邻上下文
+   * 重写为可读标题与摘要，并标记 analysis_status = 'degraded'，待模型恢复后自动 AI 精炼。
+   */
+  repairDegradedTodos({ limit = 200 } = {}) {
+    const rows = this.store.all(
+      `SELECT t.*
+       FROM todos t
+       WHERE t.merged_into IS NULL AND t.status IN ('open','waiting','snoozed')
+         AND (
+           t.analysis_status = 'degraded'
+           OR (t.confidence <= 0.45 AND t.category = 'other')
+           OR EXISTS (
+             SELECT 1 FROM todo_events te
+             WHERE te.todo_id = t.id AND te.type = 'created' AND te.payload LIKE '%"degraded":true%'
+           )
+         )
+       ORDER BY COALESCE(t.last_activity_at, t.updated_at, t.created_at) DESC
+       LIMIT ?`,
+      Math.min(Math.max(Number(limit) || 200, 1), 1000)
+    );
+    let scanned = 0;
+    let repaired = 0;
+    for (const row of rows) {
+      scanned += 1;
+      const anchorUid = row.anchor_message_uid || row.last_message_uid;
+      if (!anchorUid) continue;
+      const anchor = this.store.get(
+        `SELECT message_uid AS uid, conversation_id AS conversationId, sender_id AS senderId,
+                sender_name AS senderName, direction, message_type AS type,
+                content_text AS text, sent_time AS sentTime
+         FROM messages WHERE message_uid = ?`,
+        anchorUid
+      );
+      if (!anchor) continue;
+      const conversation = this.store.get('SELECT * FROM conversations WHERE id = ?', row.conversation_id);
+      const contextMessages = this.contextMessages(row.conversation_id, anchor.sentTime);
+      const synth = synthesizeFallbackTodo({
+        message: anchor,
+        conversation: conversation || { id: row.conversation_id, title: '', conversation_type: 1 },
+        contextMessages
+      });
+      const nextTitle = String(synth.title || row.title || '待处理事项').slice(0, 60);
+      const nextSummary = String(synth.summary || row.summary || '').slice(0, 500);
+      const changed = nextTitle !== String(row.title || '')
+        || nextSummary !== String(row.summary || '')
+        || String(row.analysis_status || '') !== 'degraded';
+      if (!changed) continue;
+      this.store.run(
+        `UPDATE todos SET title = ?, summary = ?, analysis_status = 'degraded' WHERE id = ?`,
+        nextTitle,
+        nextSummary,
+        row.id
+      );
+      this.linkContextMessages(row.id, { contextMessages }, anchor);
+      repaired += 1;
+    }
+    return { scanned, repaired };
+  }
+
+  /**
+   * 模型恢复后自动精炼存量降级兜底卡（analysis_status = 'degraded'）。
+   *
+   * 仅更新/合并/收尾已存在的降级卡，绝不造重复卡；若模型仍不可用，保持 degraded 等下一轮。
+   */
+  async upgradeDegraded({ limit = 8 } = {}, stats = null) {
+    if (!this.llm || (typeof this.llm.available === 'function' && !this.llm.available())) {
+      return { upgraded: 0 };
+    }
+    const rows = this.store.all(
+      `SELECT * FROM todos
+       WHERE merged_into IS NULL AND status IN ('open','waiting') AND analysis_status = 'degraded'
+       ORDER BY COALESCE(last_activity_at, updated_at, created_at) DESC
+       LIMIT ?`,
+      Math.min(Math.max(Number(limit) || 8, 1), 20)
+    );
+    if (!rows.length) return { upgraded: 0 };
+
+    const entries = [];
+    for (const row of rows) {
+      const anchorUid = row.anchor_message_uid || row.last_message_uid;
+      if (!anchorUid) continue;
+      const anchor = this.store.get(
+        `SELECT message_uid AS uid, conversation_id AS conversationId, sender_id AS senderId,
+                sender_name AS senderName, direction, message_type AS type,
+                content_text AS text, sent_time AS sentTime,
+                mentioned_ids AS mentionedIds, mentioned_all AS mentionedAll, refer_user_id AS referUserId
+         FROM messages WHERE message_uid = ?`,
+        anchorUid
+      );
+      const conversation = this.store.get('SELECT * FROM conversations WHERE id = ?', row.conversation_id);
+      if (!anchor || !conversation) continue;
+      const contextMessages = this.contextMessages(conversation.id, anchor.sentTime);
+      const matchedProject = (this.config.projects || []).find(
+        (p) => p && (p.id === row.project_id || p.name === row.project_id)
+      ) || null;
+      entries.push({
+        todo: row,
+        message: anchor,
+        conversation,
+        contextMessages,
+        project: matchedProject,
+        projectLocked: String(row.project_source || '') === 'member' && Boolean(matchedProject)
+      });
+    }
+    if (!entries.length) return { upgraded: 0 };
+
+    const CHUNK_SIZE = 3;
+    const projectNames = (this.config.projects || []).map((entry) => entry.name).filter(Boolean);
+    const system = ITEM_SYSTEM + `\n\n已配置项目：${projectNames.length ? projectNames.join(' / ') : '（无）'}`;
+    let upgraded = 0;
+
+    for (let offset = 0; offset < entries.length; offset += CHUNK_SIZE) {
+      const chunk = entries.slice(offset, offset + CHUNK_SIZE);
+      // 每批实时查候选，避免跨批互相 merge 导致两条卡都被标成 merged_into
+      for (const entry of chunk) {
+        entry.candidates = this.store.all(
+          `SELECT id, title, summary, status, last_activity_at FROM todos
+           WHERE conversation_id = ? AND id <> ? AND status IN ('open','waiting') AND merged_into IS NULL
+           ORDER BY last_activity_at DESC LIMIT 5`,
+          entry.conversation.id,
+          entry.todo.id
+        );
+      }
+      const payload = chunk.map((entry, index) => ({
+        index,
+        conversation: entry.conversation.title,
+        type: Number(entry.conversation.conversation_type) === 1 ? '私聊' : '群聊',
+        quiet: Number(entry.conversation.notification_status || 0) ? '免打扰' : '正常提醒',
+        responsibility: entry.todo.responsibility || 'direct',
+        project: entry.project ? entry.project.name : (entry.todo.project_id || ''),
+        projectLocked: entry.projectLocked,
+        candidates: entry.candidates.map((item) => ({
+          id: item.id,
+          title: item.title,
+          summary: item.summary,
+          status: item.status,
+          lastActivityAt: item.last_activity_at
+        })),
+        message: {
+          from: entry.message.senderName || entry.message.senderId,
+          time: Number(entry.message.sentTime) || 0,
+          text: String(entry.message.text || '').slice(0, 300)
+        },
+        context: entry.contextMessages.slice(-8).map((item) => ({
+          from: Number(item.direction) === 1 ? '我' : item.sender_name || item.sender_id,
+          time: item.sent_time,
+          text: String(item.text || '').slice(0, 180)
+        }))
+      }));
+
+      let results = [];
+      try {
+        const prompt = `下面每条都是之前模型离线时先生成的兜底待办，请结合上下文精炼判断并直接输出 JSON 数组（每个 index 输出且只输出一项，不要长篇推理）：\n\n${JSON.stringify(payload, null, 2)}`;
+        const parsed = await this.llm.completeJson({ system, prompt, maxTokens: 8192 });
+        results = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.items) ? parsed.items : [];
+        if (!results.length) continue;
+      } catch (error) {
+        if (stats) stats.llmFailed = true;
+        this.logger.warn(`降级事项自动精炼暂缓（模型仍不可用）：${error instanceof Error ? error.message : String(error)}`);
+        break;
+      }
+
+      const seen = new Map();
+      for (const result of results) {
+        const index = Number(result && result.index);
+        if (!Number.isInteger(index) || index < 0 || index >= chunk.length) continue;
+        if (!seen.has(index)) seen.set(index, result);
+      }
+
+      for (let index = 0; index < chunk.length; index += 1) {
+        const entry = chunk[index];
+        const result = seen.get(index);
+        if (!result) continue;
+        const decision = String(result.decision || 'new');
+        const candidate = result.todoId ? entry.candidates.find((c) => c.id === String(result.todoId)) : null;
+
+        if (decision === 'merge' && candidate) {
+          // 同批二次核验：目标卡必须仍处于活跃且未合并状态，严防互相合并成死环
+          const liveTarget = this.store.get(
+            "SELECT id, last_activity_at FROM todos WHERE id = ? AND status IN ('open','waiting') AND merged_into IS NULL",
+            candidate.id
+          );
+          if (liveTarget) {
+            this.store.run(
+              "UPDATE todos SET merged_into = ?, status = 'done', analysis_status = 'idle', updated_at = ? WHERE id = ?",
+              liveTarget.id,
+              Date.now(),
+              entry.todo.id
+            );
+            this.linkMessage(liveTarget.id, entry.message.uid, 'supplement', entry.message.sentTime);
+            this.updateTodo(liveTarget.id, {
+              last_activity_at: Math.max(Number(liveTarget.last_activity_at) || 0, Number(entry.message.sentTime) || 0)
+            });
+            this.addEvent(entry.todo.id, 'upgraded.merged', { targetTodoId: liveTarget.id });
+            if (stats) stats.merged += 1;
+            upgraded += 1;
+            continue;
+          }
+          // 目标卡刚被合并走了，则原地保留并精炼当前卡（绝不把两条都丢掉）
+        }
+
+        if (decision === 'resolved') {
+          if (candidate) {
+            this.updateTodo(candidate.id, {
+              status: 'done',
+              needs_action_since: 0,
+              last_activity_at: Math.max(Number(candidate.last_activity_at) || 0, Number(entry.message.sentTime) || 0)
+            });
+            this.addEvent(candidate.id, 'resolved', { messageUid: entry.message.uid, summary: String(result.summary || '').slice(0, 200) });
+          }
+          this.updateTodo(entry.todo.id, {
+            status: 'done',
+            needs_action_since: 0,
+            analysis_status: 'idle',
+            confidence: Number(result.confidence || 0.75)
+          });
+          this.addEvent(entry.todo.id, 'upgraded.resolved', { targetTodoId: candidate ? candidate.id : '' });
+          if (stats) stats.resolved += 1;
+          upgraded += 1;
+          continue;
+        }
+
+        if (decision === 'no_action') {
+          this.updateTodo(entry.todo.id, {
+            status: 'dismissed',
+            needs_action_since: 0,
+            analysis_status: 'idle',
+            confidence: Number(result.confidence || 0.75)
+          });
+          this.addEvent(entry.todo.id, 'upgraded.dismissed', { reason: String(result.summary || '模型判定无需建卡').slice(0, 200) });
+          upgraded += 1;
+          continue;
+        }
+
+        // decision === 'new'：原地精炼当前兜底卡
+        const patch = {
+          analysis_status: 'idle',
+          category: String(result.category || entry.todo.category || 'other'),
+          priority: normalizePriority(result.priority, entry.todo.priority || 'normal'),
+          confidence: Number(result.confidence || 0.75)
+        };
+        if (String(result.title || '').trim()) patch.title = String(result.title).trim().slice(0, 60);
+        if (String(result.summary || '').trim()) patch.summary = String(result.summary).trim().slice(0, 500);
+        if (!entry.projectLocked && String(result.project || '').trim()) {
+          const matched = (this.config.projects || []).find(
+            (p) => p && (p.name === String(result.project).trim() || p.id === String(result.project).trim())
+          );
+          patch.project_id = matched ? matched.id : String(result.project).trim();
+          patch.project_source = 'model';
+        }
+        this.updateTodo(entry.todo.id, patch);
+        this.addEvent(entry.todo.id, 'upgraded', { title: patch.title || entry.todo.title, category: patch.category });
+        if (entry.message.uid) {
+          this.recordDecision(entry.message.uid, {
+            decision: 'created',
+            todoId: entry.todo.id,
+            responsibility: entry.todo.responsibility || 'direct',
+            decisions_json: result,
+            error: ''
+          });
+        }
+        upgraded += 1;
+      }
+    }
+    if (stats) stats.upgraded += upgraded;
+    return { upgraded };
   }
 
   /**
@@ -952,14 +1244,14 @@ export class ItemEngine {
   /** 取触发消息之前 12 条、之后 3 条，既保留页面地址等前文，又避免塞入整段群历史。 */
   contextMessages(conversationId, sentTime) {
     const before = this.store.all(
-      `SELECT message_uid, sender_name, sender_id, direction, content_text AS text, sent_time
+      `SELECT message_uid, sender_name, sender_id, direction, message_type, content_text AS text, sent_time
        FROM messages WHERE conversation_id = ? AND sent_time <= ?
        ORDER BY sent_time DESC LIMIT 12`,
       conversationId,
       Number(sentTime) || 0
     );
     const after = this.store.all(
-      `SELECT sender_name, sender_id, direction, content_text AS text, sent_time
+      `SELECT message_uid, sender_name, sender_id, direction, message_type, content_text AS text, sent_time
        FROM messages WHERE conversation_id = ? AND sent_time > ?
        ORDER BY sent_time ASC LIMIT 3`,
       conversationId,
@@ -1006,4 +1298,295 @@ function normalizePriority(value, fallback) {
   const text = String(value || '').toLowerCase();
   if (text === 'high' || text === 'normal' || text === 'low') return text;
   return fallback || 'normal';
+}
+
+const CONTEXT_WINDOW_MS = 5 * 60 * 1000;
+const OTHER_SENDER_WINDOW_MS = 3 * 60 * 1000;
+const LOW_INFO_PATTERN = /^(?:这个|那个|上面|下面|这里|刚才那个)?(?:麻烦)?(?:帮[我忙]?)?(?:看一?下|查一?下|处理一?下|确认一?下|点一?下|改一?下|核实一?下|报错了?|不行|有问题|异常了?)[。！!？?]*$/;
+const TRIVIAL_ACK_PATTERN = /^(?:好了|好的|收到|ok|okay|嗯|谢谢|可以了|没问题了?)[。！!~～]*$/i;
+
+/** 去掉部门括号的简短发送人名称（如 "李万庆(沈阳分公司)" -> "李万庆"）。 */
+function shortSenderName(name) {
+  const raw = String(name || '').trim();
+  if (!raw) return '对方';
+  return raw.replace(/[（(][^）)]*[）)]\s*$/, '').trim() || raw;
+}
+
+/** 清理单行首尾装饰符（如 "======测试应用批量重启结果通知=====" -> "测试应用批量重启结果通知"）。 */
+function cleanDecorativeLine(line) {
+  return String(line || '')
+    .trim()
+    .replace(/^[=\-*~_·—#]{2,}\s*/, '')
+    .replace(/\s*[=\-*~_·—#]{2,}$/, '')
+    .trim();
+}
+
+/** 剥离企业微信/融云消息前导的 @提及（支持 \u2005 与带括号部门名），保留正文。 */
+export function stripLeadingMentions(text) {
+  let value = String(text || '').trim();
+  if (!value) return '';
+  // 先剥离以 \u2005 结尾的前导 @提及（昵称中可能含空格或 emoji）
+  value = value.replace(/^(?:@[^\u2005\r\n]{1,40}\u2005+\s*)+/, '').trim();
+  // 再剥离常规空白分隔的前导 @提及（如 "@杨帅(沈阳分公司) @陈超(交易上海分公司) "）
+  value = value.replace(/^(?:@[^\s@]{1,40}[\s,，:：]*)+/, '').trim();
+  return value;
+}
+
+/** 拆解 [引用 某人: 摘要] 正文，避免截断在引用头里。 */
+function parseReferenceText(text) {
+  const raw = String(text || '').trim();
+  if (!raw.startsWith('[引用')) return { quote: '', body: raw };
+  const closeIdx = raw.indexOf(']');
+  if (closeIdx < 0) return { quote: '', body: raw };
+  return {
+    quote: raw.slice(1, closeIdx).trim(),
+    body: raw.slice(closeIdx + 1).trim()
+  };
+}
+
+/** 温和截断标题，优先在合适边界收尾并补省略号。 */
+function truncateTitle(text, maxLen = 28) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+/** 判断文本是否为纯链接消息。 */
+function isUrlOnly(text) {
+  return /^(?:view-source:)?https?:\/\/\S+$/i.test(String(text || '').trim());
+}
+
+/** 从链接文本生成可读短标签。 */
+function describeUrl(url) {
+  const cleaned = String(url || '').trim().replace(/^view-source:/i, '');
+  try {
+    const u = new URL(cleaned);
+    const seg = u.pathname.split('/').filter(Boolean).pop() || '';
+    if (/workflow|process/i.test(u.pathname)) return `流程链接（${u.host}）`;
+    if (seg) return `${u.host}/${seg.slice(0, 24)}`;
+    return u.host;
+  } catch {
+    return cleaned.slice(0, 40);
+  }
+}
+
+/** 收集紧邻消息的上下文线索（文字、图片、文件、链接）。 */
+function collectNearbyClues(anchor, contextMessages, { sameSenderOnly }) {
+  const anchorTime = Number(anchor.sentTime || anchor.sent_time || 0);
+  const anchorUid = String(anchor.uid || anchor.message_uid || '');
+  const anchorSenderId = String(anchor.senderId || anchor.sender_id || '');
+  const anchorSenderName = String(anchor.senderName || anchor.sender_name || '');
+  const windowMs = sameSenderOnly ? CONTEXT_WINDOW_MS : OTHER_SENDER_WINDOW_MS;
+
+  const candidates = (contextMessages || [])
+    .filter((item) => {
+      if (!item) return false;
+      const uid = String(item.message_uid || item.uid || '');
+      if (anchorUid && uid === anchorUid) return false;
+      if (Number(item.direction) === 1) return false;
+      const sentTime = Number(item.sent_time || item.sentTime || 0);
+      if (!sentTime || !anchorTime) return false;
+      const diff = sentTime - anchorTime;
+      if (sameSenderOnly) {
+        if (Math.abs(diff) > windowMs) return false;
+        const itemSenderId = String(item.sender_id || item.senderId || '');
+        const itemSenderName = String(item.sender_name || item.senderName || '');
+        const same = (anchorSenderId && itemSenderId && anchorSenderId === itemSenderId)
+          || (!anchorSenderId && anchorSenderName && itemSenderName === anchorSenderName);
+        if (!same) return false;
+      } else {
+        // 他人消息只看触发前（避免把后面无关群聊拉进来）
+        if (diff > 0 || Math.abs(diff) > windowMs) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const da = Math.abs(Number(a.sent_time || a.sentTime || 0) - anchorTime);
+      const db = Math.abs(Number(b.sent_time || b.sentTime || 0) - anchorTime);
+      return da - db;
+    });
+
+  const texts = [];
+  const urls = [];
+  const files = [];
+  let imageCount = 0;
+
+  for (const item of candidates) {
+    const raw = String(item.text || item.content_text || '').trim();
+    const type = String(item.message_type || item.type || '');
+    if (!raw) continue;
+    if (type === 'ImageMessage' || /^\[图片\]/.test(raw)) {
+      imageCount += 1;
+      continue;
+    }
+    if (type === 'FileMessage' || type === 'LocalFileMessage' || /^\[(?:本地)?文件\]/.test(raw)) {
+      const m = raw.match(/^\[(?:本地)?文件\]\s*([^<(]+)/);
+      files.push(m ? m[1].trim() : '附件');
+      continue;
+    }
+    if (/^\[(群通知|群公告|通知|撤回|语音|表情|名片|合并转发|视频)/.test(raw)) continue;
+    if (isUrlOnly(raw)) {
+      urls.push(raw);
+      continue;
+    }
+    const { body } = parseReferenceText(raw);
+    const cleaned = stripLeadingMentions(body)
+      .split(/\r?\n/)
+      .map(cleanDecorativeLine)
+      .filter(Boolean)
+      .join(' ');
+    if (cleaned.length < 3) continue;
+    if (TRIVIAL_ACK_PATTERN.test(cleaned)) continue;
+    texts.push({
+      text: cleaned,
+      sender: shortSenderName(item.sender_name || item.senderName || ''),
+      after: Number(item.sent_time || item.sentTime || 0) > anchorTime
+    });
+  }
+
+  return { texts, urls, files, imageCount };
+}
+
+/**
+ * 规则兜底卡片的标题与摘要合成（模型离线或降级时使用）。
+ *
+ * 解决：
+ *  1. 纯 @我 消息（如 "@杨帅(沈阳分公司)"）无正文时，自动从紧邻前后消息/截图/链接补全内容；
+ *  2. 极短指代语（"这个看下""报错了"）自动融合紧邻上下文或附件提示；
+ *  3. 清理 === 分隔符与引用头截断，避免标题与摘要原样重复。
+ */
+export function synthesizeFallbackTodo({ message, conversation, contextMessages = [] }) {
+  const rawText = String((message && (message.text || message.content_text)) || '').trim();
+  const sender = shortSenderName(message && (message.senderName || message.sender_name));
+  const convType = Number((conversation && (conversation.conversation_type ?? conversation.conversationType)) || 1);
+  const { quote, body } = parseReferenceText(rawText);
+  const hadLeadingMention = /^@/.test(body);
+  const withoutMentions = stripLeadingMentions(body);
+
+  const lines = withoutMentions
+    .split(/\r?\n/)
+    .map(cleanDecorativeLine)
+    .filter(Boolean);
+  const primaryText = lines.join(' ').trim();
+
+  const isMentionOnly = primaryText.length === 0;
+  const isLowInfo = !isMentionOnly && (
+    primaryText.length <= 4
+    || LOW_INFO_PATTERN.test(primaryText)
+  );
+
+  // 同发送人紧邻上下文
+  const sameClues = collectNearbyClues(message || {}, contextMessages, { sameSenderOnly: true });
+  const hasAttachments = sameClues.imageCount > 0 || sameClues.files.length > 0 || sameClues.urls.length > 0;
+  const attachParts = [];
+  if (sameClues.imageCount > 0) attachParts.push(sameClues.imageCount > 1 ? `附${sameClues.imageCount}张截图` : '附截图');
+  if (sameClues.files.length > 0) attachParts.push(`附文件 ${sameClues.files[0]}`);
+  if (sameClues.urls.length > 0) attachParts.push('附链接');
+  const attachNote = attachParts.join('、');
+
+  // 1) 纯 @我 消息：必须从紧邻上下文提取实际诉求
+  if (isMentionOnly) {
+    let bestText = sameClues.texts[0] || null;
+    if (!bestText && convType === 3) {
+      const otherClues = collectNearbyClues(message || {}, contextMessages, { sameSenderOnly: false });
+      bestText = otherClues.texts[0] || null;
+    }
+    if (bestText) {
+      const title = truncateTitle(bestText.text, 28);
+      const actor = bestText.sender && bestText.sender !== sender ? `${sender}@我关注 ${bestText.sender}` : `${sender}@我`;
+      const summary = `${actor}${attachNote ? `（${attachNote}）` : ''}：${bestText.text}`.slice(0, 200);
+      return { title, summary };
+    }
+    if (sameClues.urls.length > 0) {
+      const urlDesc = describeUrl(sameClues.urls[0]);
+      return {
+        title: truncateTitle(`${sender}@我查看${urlDesc}`, 28),
+        summary: `${sender}@我发来链接${sameClues.imageCount ? '并附截图' : ''}：${sameClues.urls[0]}`.slice(0, 200)
+      };
+    }
+    if (sameClues.files.length > 0) {
+      return {
+        title: truncateTitle(`${sender}@我查看文件：${sameClues.files[0]}`, 28),
+        summary: `${sender}@我发送了文件 ${sameClues.files.join('、')}，请打开工单查看`.slice(0, 200)
+      };
+    }
+    if (sameClues.imageCount > 0) {
+      return {
+        title: `${sender}@我查看截图`,
+        summary: `${sender}发送了${sameClues.imageCount > 1 ? `${sameClues.imageCount}张` : ''}截图并@我，请打开工单查看原图与上下文`
+      };
+    }
+    const convName = String((conversation && conversation.title) || '').trim();
+    return {
+      title: truncateTitle(`${sender}在会话中@我`, 28),
+      summary: `${sender}${convName ? `在「${convName}」` : ''}发来 @提及，暂无更多文字，请打开工单查看会话上下文`
+    };
+  }
+
+  // 2) 极短指代语（如 "这个看下"、"报错了"、"水利也不行"）：融合同发送人紧邻内容或附件
+  if (isLowInfo) {
+    if (sameClues.texts.length > 0) {
+      const ctx = sameClues.texts[0].text;
+      return {
+        title: truncateTitle(ctx, 28),
+        summary: `${sender}（${primaryText}${attachNote ? `，${attachNote}` : ''}）：${ctx}`.slice(0, 200)
+      };
+    }
+    if (hasAttachments) {
+      return {
+        title: truncateTitle(`${sender}：${primaryText}（${attachNote}）`, 28),
+        summary: `${sender}发送“${primaryText}”并${attachNote}，请打开工单查看详情`.slice(0, 200)
+      };
+    }
+    return {
+      title: truncateTitle(`${sender}：${primaryText}`, 28),
+      summary: quote ? `${sender}回复（${quote.slice(0, 60)}）：${primaryText}`.slice(0, 200) : `${sender}：${primaryText}`
+    };
+  }
+
+  // 3) 结构化多行消息（如 "===测试应用批量整改结果===\n项目名称：...\n规则编号：..."）
+  if (lines.length >= 2 && lines[0].length <= 24) {
+    const heading = lines[0];
+    const rest = lines.slice(1);
+    const projectLine = rest.find((l) => /^项目名称[：:]/.test(l));
+    const title = projectLine
+      ? truncateTitle(`${heading} · ${projectLine.replace(/^项目名称[：:]\s*/, '')}`, 30)
+      : truncateTitle(heading, 28);
+    const summary = joinLinesNaturally(rest).slice(0, 200);
+    return { title, summary };
+  }
+
+  // 4) 普通单行/长文本消息（已剥离前导 @提及 和装饰符）
+  const normalizedBody = primaryText.replace(/\s+/g, ' ').trim();
+  const title = truncateTitle(normalizedBody, 28);
+  const prefix = hadLeadingMention ? `${sender}@我` : sender;
+  const summaryBody = quote
+    ? `${prefix}回复（${quote.slice(0, 48)}）：${normalizedBody}`
+    : attachNote
+      ? `${prefix}（${attachNote}）：${normalizedBody}`
+      : normalizedBody.length > title.length
+        ? normalizedBody
+        : `${prefix}：${normalizedBody}`;
+  return {
+    title,
+    summary: summaryBody.slice(0, 200)
+  };
+}
+
+/** 合并多行正文：行末已有句末标点时直接拼接，否则用中文分号分隔，避免出现 "。；"。 */
+function joinLinesNaturally(lines) {
+  let out = '';
+  for (const raw of lines || []) {
+    const line = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (!line) continue;
+    if (!out) {
+      out = line;
+    } else if (/[。！？；;]$/.test(out)) {
+      out += line;
+    } else {
+      out += `；${line}`;
+    }
+  }
+  return out;
 }

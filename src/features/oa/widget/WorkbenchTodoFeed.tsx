@@ -51,6 +51,58 @@ interface StatusBadgeSpec {
   label: string;
 }
 
+const CATEGORY_LABELS: Record<string, string> = {
+  bug: '故障',
+  question: '咨询',
+  requirement: '需求',
+  ops: '运维',
+  other: '待办'
+};
+
+function cleanDisplayText(text: string): string {
+  return String(text || '')
+    .replace(/\r?\n+/g, ' ')
+    .replace(/^[=\-*~_·—#]{2,}\s*/, '')
+    .replace(/\s*[=\-*~_·—#]{2,}$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeCompareKey(text: string): string {
+  return cleanDisplayText(text)
+    .replace(/[…\.。！!？?,，:：;；\s]/g, '')
+    .toLowerCase();
+}
+
+function resolveCardCopy(item: TodoItem): { title: string; summary: string } {
+  const rawTitle = cleanDisplayText(item.title);
+  const rawSummary = cleanDisplayText(item.summary);
+  const convFallback = item.conversationTitle ? `${item.conversationTitle} · 待处理消息` : '待处理消息';
+  const title = rawTitle || (rawSummary ? rawSummary.slice(0, 28) : convFallback);
+  if (!rawSummary) return { title, summary: '' };
+
+  const titleKey = normalizeCompareKey(title);
+  const summaryKey = normalizeCompareKey(rawSummary);
+  if (!summaryKey || summaryKey === titleKey) {
+    return { title, summary: '' };
+  }
+
+  // 若摘要以标题原文开头（如未精炼消息的截断标题 + 完整正文），裁掉重复前缀以展示更多正文
+  const plainTitlePrefix = title.replace(/…+$/, '').trim();
+  if (plainTitlePrefix.length >= 6 && rawSummary.startsWith(plainTitlePrefix)) {
+    const rest = rawSummary
+      .slice(plainTitlePrefix.length)
+      .replace(/^[=\-*~_·—#:：;；,，。.\s]+/, '')
+      .trim();
+    if (rest.length >= 4) {
+      return { title, summary: rest };
+    }
+    return { title, summary: '' };
+  }
+
+  return { title, summary: rawSummary };
+}
+
 function resolveTodoStatusBadge(item: TodoItem): StatusBadgeSpec {
   if (item.investStatus === 'concluded') {
     return { variant: 'done', label: '结论就绪' };
@@ -78,7 +130,11 @@ function resolveTodoStatusBadge(item: TodoItem): StatusBadgeSpec {
   if (priority === 'medium' || priority === 'p1') {
     return { variant: 'p1', label: '中优先' };
   }
-  return { variant: 'neutral', label: item.category || '待办' };
+  if (item.analysisStatus === 'degraded' && (!item.category || item.category === 'other')) {
+    return { variant: 'neutral', label: '待精炼' };
+  }
+  const catKey = String(item.category || '').toLowerCase();
+  return { variant: 'neutral', label: CATEGORY_LABELS[catKey] || item.category || '待办' };
 }
 
 interface TierSection {
@@ -183,6 +239,7 @@ export function WorkbenchTodoFeed({
 
             {section.items.map((item) => {
               const badge = resolveTodoStatusBadge(item);
+              const copy = resolveCardCopy(item);
               const projectLabel = item.projectName || item.project || item.projectId || '';
               const ddl = item.dueAt && item.dueAt > 0 ? formatDdl(item.dueAt, now) : null;
               const activityTime = relTime(item.lastActivityAt);
@@ -190,6 +247,7 @@ export function WorkbenchTodoFeed({
               const isPrivate = Number(item.conversationType) === 1;
               const isConcluded = item.investStatus === 'concluded';
               const isTier1 = section.key === 'actionable';
+              const msgCount = Number(item.sourceCount ?? item.messageCount ?? 0);
 
               return (
                 <Card
@@ -241,17 +299,17 @@ export function WorkbenchTodoFeed({
                     <Tooltip>
                       <TooltipTrigger asChild>
                         <div className="type-widget-card-title line-clamp-2 text-foreground">
-                          {item.title}
+                          {copy.title}
                         </div>
                       </TooltipTrigger>
                       <TooltipContent side="top" align="start">
-                        {item.title}
+                        {copy.title}
                       </TooltipContent>
                     </Tooltip>
 
-                    {item.summary ? (
+                    {copy.summary ? (
                       <div className="type-widget-body line-clamp-2 text-widget-ink-secondary">
-                        {item.summary}
+                        {copy.summary}
                       </div>
                     ) : null}
                   </div>
@@ -266,9 +324,9 @@ export function WorkbenchTodoFeed({
                     <span className="type-widget-meta truncate">
                       {item.conversationTitle || '未命名会话'}
                     </span>
-                    {Number(item.sourceCount || 0) > 1 ? (
+                    {msgCount > 1 ? (
                       <span className="shrink-0 type-widget-mono text-muted-foreground/80">
-                        · {item.sourceCount}条
+                        · {msgCount}条
                       </span>
                     ) : null}
                     {ddl && activityTime ? (
