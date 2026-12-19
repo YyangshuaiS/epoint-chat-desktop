@@ -196,6 +196,15 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
     logger.warn(`项目归属回填失败：${error instanceof Error ? error.message : String(error)}`);
   }
 
+  try {
+    const repaired = items.repairDegradedTodos();
+    if (repaired.repaired) {
+      logger.info(`已按上下文修复 ${repaired.repaired} 个降级兜底事项的展示内容`);
+    }
+  } catch (error) {
+    logger.warn(`降级事项内容修复失败：${error instanceof Error ? error.message : String(error)}`);
+  }
+
   const todo = new TodoEngine({ store, config, llm, logger, syncer, items });
   const report = new ReportEngine({ store, config, llm, logger });
   const caseRunner = new CaseRunner({ store, config, llm, logger, syncer });
@@ -278,10 +287,12 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
     if (stopped) return null;
     try {
       const result = await todo.scan();
-      if (result && (result.created || result.merged || result.waiting)) {
+      if (result && (result.created || result.merged || result.resolved || result.upgraded || result.waiting)) {
         emit('item:updated', {
           created: result.created || 0,
           merged: result.merged || 0,
+          resolved: result.resolved || 0,
+          upgraded: result.upgraded || 0,
           waiting: result.waiting || 0,
           attention: result.attention || 0,
           expired: result.expired || 0
@@ -400,17 +411,21 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
     30
   );
 
-  // 启动后 6 秒做一次轻量同步
+  // 启动后 6 秒做一次轻量同步，并顺带消化待分析队列 / 精炼存量降级事项
   later(() => {
-    if (stopped || syncer.running) return;
+    if (stopped) return;
+    const afterSync = () => drainQueue('首次同步后分析');
+    if (syncer.running) {
+      afterSync();
+      return;
+    }
     syncer
       .run({ incremental: true })
-      .then((res: { added?: number }) => {
-        if (res && res.added) return drainQueue('首次同步后分析');
-        return null;
-      })
       .catch(() => {
         /* 首次同步失败交由定时器重试 */
+      })
+      .finally(() => {
+        if (!stopped) afterSync();
       });
   }, 6000);
 

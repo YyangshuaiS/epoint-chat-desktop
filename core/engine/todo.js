@@ -56,6 +56,7 @@ export class TodoEngine {
         created: analyzed.created || 0,
         merged: analyzed.merged || 0,
         resolved: analyzed.resolved || 0,
+        upgraded: analyzed.upgraded || 0,
         attention: analyzed.attention || 0,
         expired: expired.expired || 0,
         waiting: analyzed.waiting || 0,
@@ -198,6 +199,14 @@ export class TodoEngine {
       ) || {}).n || 0
     );
     const needsActionSince = Number(row.needs_action_since || 0);
+    const rawProject = String(row.project_id || '');
+    const matchedProject = rawProject
+      ? (this.config && Array.isArray(this.config.projects) ? this.config.projects : []).find(
+          (p) => p && (p.id === rawProject || p.name === rawProject)
+        )
+      : null;
+    const projectName = matchedProject ? String(matchedProject.name || rawProject) : rawProject;
+    const investRound = invest ? Number(invest.round || 0) : 0;
     return {
       id: row.id,
       conversationId: row.conversation_id,
@@ -206,7 +215,9 @@ export class TodoEngine {
       targetId: conversation ? conversation.target_id : '',
       title: row.title,
       summary: row.summary,
-      project: row.project_id || '',
+      project: rawProject,
+      projectId: rawProject,
+      projectName,
       projectSource: row.project_source || '',
       projectMember: row.project_member || '',
       category: row.category,
@@ -230,9 +241,11 @@ export class TodoEngine {
       analysisStatus: row.analysis_status || 'idle',
       version: Number(row.version || 1),
       messageCount,
+      sourceCount: messageCount,
       hasUpdate: supplement > 0,
       investStatus: invest ? String(invest.invest_status || 'idle') : 'idle',
-      investRound: invest ? Number(invest.round || 0) : 0,
+      investRound,
+      round: investRound,
       suspectedResolvedAt: Number(row.suspected_resolved_at || 0),
       createdAt: row.created_at,
       updatedAt: row.updated_at

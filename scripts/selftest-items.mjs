@@ -12,9 +12,9 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { openStore } from '../core/store/db.js';
-import { ItemEngine } from '../core/engine/item-engine.js';
+import { ItemEngine, synthesizeFallbackTodo } from '../core/engine/item-engine.js';
 import { TodoEngine } from '../core/engine/todo.js';
-import { matchSuppression } from '../core/engine/rules.js';
+import { matchSuppression, mentionsMe } from '../core/engine/rules.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'epcp-items-'));
 const store = await openStore(join(dir, 'test.db'));
@@ -287,6 +287,149 @@ const backfilled = items.backfillContext();
 check('旧卡补齐历史上下文', todos.open(contextCard.id).messages.some((message) => message.text.includes('https://ggzy.example/fapiao')), true);
 check('上下文补齐有实际写入', backfilled.linked > 0, true);
 check('上下文补齐可重复执行', items.backfillContext().linked, 0);
+
+// ---- 15. 纯 @我 / 极短指代语 / 装饰符通知的降级兜底与模型恢复自动精炼 ----
+check(
+  '引用原文里的 @我 不应被文本兜底误判为新消息 @我',
+  mentionsMe(
+    { text: '[引用 李万庆: @张工 帮忙配个处理人] 忽略，走另一个菜单', mentioned: { userIds: [], all: false } },
+    { myUserId, selfNames: ['张工'] }
+  ),
+  false
+);
+
+const mentionOnlySynth = synthesizeFallbackTodo({
+  message: {
+    uid: 'u-at-1',
+    senderId: 'u_li',
+    senderName: '李万庆',
+    text: '@张工 @陈超(交易上海分公司) ',
+    sentTime: now - 10 * 60000
+  },
+  conversation: { id: '3_at', title: '淮安项目保障群', conversation_type: 3 },
+  contextMessages: [
+    {
+      message_uid: 'u-at-0',
+      sender_id: 'u_li',
+      sender_name: '李万庆',
+      direction: 0,
+      message_type: 'ImageMessage',
+      text: '[图片](https://im.example/1.png)',
+      sent_time: now - 10 * 60000 - 11000
+    },
+    {
+      message_uid: 'u-at-2',
+      sender_id: 'u_li',
+      sender_name: '李万庆',
+      direction: 0,
+      message_type: 'TextMessage',
+      text: '麻烦点一下更新流程',
+      sent_time: now - 10 * 60000 + 6000
+    }
+  ]
+});
+check('纯 @我 兜底标题提取紧邻诉求而非显示 @我', mentionOnlySynth.title, '麻烦点一下更新流程');
+check('纯 @我 兜底摘要包含发送人与截图提示', mentionOnlySynth.summary.includes('李万庆@我') && mentionOnlySynth.summary.includes('附截图'), true);
+
+const deicticSynth = synthesizeFallbackTodo({
+  message: {
+    uid: 'u-deictic-2',
+    senderId: 'u_chen',
+    senderName: '陈超(交易上海分公司)',
+    text: '这个看下',
+    sentTime: now - 8 * 60000
+  },
+  conversation: { id: '1_chen', title: '陈超(交易上海分公司)', conversation_type: 1 },
+  contextMessages: [
+    {
+      message_uid: 'u-deictic-1',
+      sender_id: 'u_chen',
+      sender_name: '陈超(交易上海分公司)',
+      direction: 0,
+      message_type: 'TextMessage',
+      text: '@幸运骑士\u2005@包子\u2005场地预约已经完成审核，但是没推到苏采云，请核实',
+      sent_time: now - 8 * 60000 - 5000
+    }
+  ]
+});
+check('极短指代语兜底融合紧邻上下文正文', deicticSynth.title.includes('场地预约已经完成审核'), true);
+
+const decoratedSynth = synthesizeFallbackTodo({
+  message: {
+    uid: 'u-dec-1',
+    senderId: 'bot_dev',
+    senderName: '应用集成开发平台',
+    text: '======测试应用批量重启结果通知=====\n2026年12月18日，公司总部下发安全整改。\n您负责的应用中存在1个重启失败',
+    sentTime: now - 6 * 60000
+  },
+  conversation: { id: '1_bot', title: '应用集成开发平台', conversation_type: 1 },
+  contextMessages: []
+});
+check('装饰符通知标题去掉等号分隔符', decoratedSynth.title, '测试应用批量重启结果通知');
+check('装饰符通知摘要不重复标题且无标点拼接冲突', decoratedSynth.summary.startsWith('2026年12月18日') && !decoratedSynth.summary.includes('。；'), true);
+
+// 模拟模型短暂故障 -> 规则兜底落库 -> 本地修复 + 模型恢复自动精炼
+addConversation({ id: '3_degraded', title: '示例项目 A保障群' });
+const degSender = 'u_deg_sender';
+store.run(
+  `INSERT INTO messages (message_uid, message_id, conversation_id, sender_id, sender_name, direction,
+     message_type, content_raw, content_text, sent_time, is_read, raw_json, mentioned_ids, mentioned_all, refer_user_id, synced_at)
+   VALUES ('deg-img', 9001, '3_degraded', ?, '王工', 0, 'ImageMessage', '{}', '[图片](https://im.example/x.png)', ?, 1, '{}', '', 0, '', ?)`,
+  degSender, now - 5 * 60000 - 10000, Date.now()
+);
+store.run(
+  `INSERT INTO messages (message_uid, message_id, conversation_id, sender_id, sender_name, direction,
+     message_type, content_raw, content_text, sent_time, is_read, raw_json, mentioned_ids, mentioned_all, refer_user_id, synced_at)
+   VALUES ('deg-at', 9002, '3_degraded', ?, '王工', 0, 'TextMessage', '{}', '@张工 ', ?, 1, '{}', ?, 0, '', ?)`,
+  degSender, now - 5 * 60000, myUserId, Date.now()
+);
+store.run(
+  `INSERT INTO messages (message_uid, message_id, conversation_id, sender_id, sender_name, direction,
+     message_type, content_raw, content_text, sent_time, is_read, raw_json, mentioned_ids, mentioned_all, refer_user_id, synced_at)
+   VALUES ('deg-body', 9003, '3_degraded', ?, '王工', 0, 'TextMessage', '{}', '请帮忙把测试环境审批流点一下', ?, 1, '{}', '', 0, '', ?)`,
+  degSender, now - 5 * 60000 + 5000, Date.now()
+);
+
+const origCompleteJson = llm.completeJson.bind(llm);
+llm.completeJson = async () => {
+  throw new Error('fetch failed');
+};
+const degradedRes = await drain();
+check('模型离线时纯 @我 直接找我仍建兜底卡', degradedRes.created, 1);
+const degCard = todos.list({ status: 'open' }).find((item) => item.conversationId === '3_degraded');
+check('兜底卡标记为 degraded 待精炼', degCard && degCard.analysisStatus, 'degraded');
+check('兜底卡标题已自动补全具体诉求', degCard && degCard.title, '请帮忙把测试环境审批流点一下');
+check('decorate 补齐 projectName 与 sourceCount', typeof degCard.sourceCount === 'number' && degCard.projectName === '示例项目 A', true);
+
+// 模拟存量旧兜底卡被错误写成 "@张工 "，验证 repairDegradedTodos 零模型修复
+store.run("UPDATE todos SET title = '@张工 ', summary = '@张工 ', analysis_status = 'idle' WHERE id = ?", degCard.id);
+const repaired = items.repairDegradedTodos();
+check('repairDegradedTodos 修复存量 @我 兜底卡', repaired.repaired >= 1, true);
+const afterRepair = todos.get(degCard.id);
+check('修复后标题不再是 @我', afterRepair.title, '请帮忙把测试环境审批流点一下');
+check('修复后标记 degraded 等模型恢复', afterRepair.analysisStatus, 'degraded');
+
+// 模型恢复后，下一轮 drain 自动精炼降级卡并切回 idle
+llm.completeJson = async ({ prompt }) => {
+  const start = prompt.indexOf('[');
+  const payload = JSON.parse(prompt.slice(start));
+  return payload.map((item, index) => ({
+    index,
+    decision: 'new',
+    title: '点选测试环境审批流程',
+    summary: '王工@我并附截图，请帮忙点一下测试环境审批流。',
+    category: 'ops',
+    priority: 'normal',
+    confidence: 0.88,
+    requestIndex: 0
+  }));
+};
+const upgradedRes = await drain();
+check('模型恢复后自动精炼降级卡', upgradedRes.upgraded, 1);
+const afterUpgrade = todos.get(degCard.id);
+check('精炼后标题更新为 AI 标题', afterUpgrade.title, '点选测试环境审批流程');
+check('精炼后类别更新为 ops 且状态回到 idle', afterUpgrade.category === 'ops' && afterUpgrade.analysisStatus === 'idle', true);
+llm.completeJson = origCompleteJson;
 
 console.log(`\n共 ${failures} 项失败`);
 store.close();

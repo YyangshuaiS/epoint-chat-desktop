@@ -150,12 +150,21 @@ export function hasAssignContext(text) {
   return ASSIGN_PATTERNS.some((pattern) => pattern.test(value));
 }
 
+/** 去掉引用消息前导的 [引用 某人: ...] 片段，避免被引用原文里的 @我 触发误判。 */
+export function stripQuotePrefix(text) {
+  const value = String(text || '').trim();
+  if (!value.startsWith('[引用')) return value;
+  const end = value.indexOf(']');
+  if (end < 0) return value;
+  return value.slice(end + 1).trim();
+}
+
 /** 结构化 @ 命中我（mentionedInfo 优先，显示名只做兜底）。 */
 export function mentionsMe(message, { myUserId, selfNames } = {}) {
   const mentioned = message && message.mentioned;
   const ids = (mentioned && Array.isArray(mentioned.userIds)) ? mentioned.userIds : [];
   if (myUserId && ids.some((id) => String(id) === String(myUserId))) return true;
-  const text = String((message && message.text) || '');
+  const text = stripQuotePrefix((message && message.text) || '');
   // @所有人不等于直接找我：只作为弱信号，不在这里返回
   for (const name of selfNames || []) {
     if (name && text.includes('@' + name)) return true;
