@@ -41,7 +41,7 @@
 ## 快速上手
 
 ### 1. 安装使用（推荐）
-前往 [GitHub Releases](https://github.com/YyangshuaiS/epoint-chat-desktop/releases) 下载最新版本的 Windows 安装包（`新点通讯工作台 Setup <version>.exe`）安装即可。
+前往 [GitHub Releases](https://github.com/YyangshuaiS/epoint-chat-desktop/releases) 下载最新版本的 Windows 安装包（`epoint-chat-desktop-setup-<version>-x64.exe`）安装即可。
 
 ### 2. 首次配置
 1. **配置主/备模型**：打开「系统设置」，填入主模型 API 地址与 Key（支持一键拉取 `/v1/models` 列表并测试连通）；若平时使用内网模型，建议顺手开启**备选模型**配置公网备用接口，断 VPN 也不影响使用。
