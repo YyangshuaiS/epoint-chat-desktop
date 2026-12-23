@@ -209,45 +209,53 @@ export function OaMailGroupDetail({
 
         {/* 邮件标签 / 主送 / 抄送 */}
         {mailDetail ? (
-          <div className="flex flex-col gap-1.5 pt-0.5">
-            {mailDetail.labels.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1">
-                {mailDetail.labels.map((lb) => (
-                  <Badge key={lb} variant="neutral" className="rounded-sm">
-                    {lb}
-                  </Badge>
-                ))}
+          (() => {
+            const labels = Array.isArray(mailDetail.labels) ? mailDetail.labels : [];
+            const toUsers = Array.isArray(mailDetail.toUsers) ? mailDetail.toUsers : [];
+            const ccUsers = Array.isArray(mailDetail.ccUsers) ? mailDetail.ccUsers : [];
+            const attachments = Array.isArray(mailDetail.attachments) ? mailDetail.attachments : [];
+            return (
+              <div className="flex flex-col gap-1.5 pt-0.5">
+                {labels.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {labels.map((lb) => (
+                      <Badge key={lb} variant="neutral" className="rounded-sm">
+                        {lb}
+                      </Badge>
+                    ))}
+                  </div>
+                ) : null}
+                {toUsers.length > 0 ? (
+                  <div className="flex items-start gap-1.5 type-widget-meta text-muted-foreground">
+                    <Users className="mt-0.5 size-3 shrink-0" strokeWidth={1.75} />
+                    <span className="min-w-0 flex-1">
+                      <span className="font-medium text-widget-ink-secondary">主送：</span>
+                      {toUsers.slice(0, 8).map((u) => u.name || u.id).join('、')}
+                      {toUsers.length > 8 ? ` 等 ${toUsers.length} 人` : ''}
+                    </span>
+                  </div>
+                ) : null}
+                {ccUsers.length > 0 ? (
+                  <div className="flex items-start gap-1.5 type-widget-meta text-muted-foreground">
+                    <Mail className="mt-0.5 size-3 shrink-0" strokeWidth={1.75} />
+                    <span className="min-w-0 flex-1">
+                      <span className="font-medium text-widget-ink-secondary">抄送：</span>
+                      {ccUsers.slice(0, 6).map((u) => u.name || u.id).join('、')}
+                      {ccUsers.length > 6 ? ` 等 ${ccUsers.length} 人` : ''}
+                    </span>
+                  </div>
+                ) : null}
+                {attachments.length > 0 ? (
+                  <div className="flex items-start gap-1.5 type-widget-meta text-muted-foreground">
+                    <Paperclip className="mt-0.5 size-3 shrink-0" strokeWidth={1.75} />
+                    <span className="min-w-0 flex-1 truncate">
+                      附件（{attachments.length}）：{attachments.join('、')}
+                    </span>
+                  </div>
+                ) : null}
               </div>
-            ) : null}
-            {mailDetail.toUsers.length > 0 ? (
-              <div className="flex items-start gap-1.5 type-widget-meta text-muted-foreground">
-                <Users className="mt-0.5 size-3 shrink-0" strokeWidth={1.75} />
-                <span className="min-w-0 flex-1">
-                  <span className="font-medium text-widget-ink-secondary">主送：</span>
-                  {mailDetail.toUsers.slice(0, 8).map((u) => u.name || u.id).join('、')}
-                  {mailDetail.toUsers.length > 8 ? ` 等 ${mailDetail.toUsers.length} 人` : ''}
-                </span>
-              </div>
-            ) : null}
-            {mailDetail.ccUsers.length > 0 ? (
-              <div className="flex items-start gap-1.5 type-widget-meta text-muted-foreground">
-                <Mail className="mt-0.5 size-3 shrink-0" strokeWidth={1.75} />
-                <span className="min-w-0 flex-1">
-                  <span className="font-medium text-widget-ink-secondary">抄送：</span>
-                  {mailDetail.ccUsers.slice(0, 6).map((u) => u.name || u.id).join('、')}
-                  {mailDetail.ccUsers.length > 6 ? ` 等 ${mailDetail.ccUsers.length} 人` : ''}
-                </span>
-              </div>
-            ) : null}
-            {mailDetail.attachments.length > 0 ? (
-              <div className="flex items-start gap-1.5 type-widget-meta text-muted-foreground">
-                <Paperclip className="mt-0.5 size-3 shrink-0" strokeWidth={1.75} />
-                <span className="min-w-0 flex-1 truncate">
-                  附件（{mailDetail.attachments.length}）：{mailDetail.attachments.join('、')}
-                </span>
-              </div>
-            ) : null}
-          </div>
+            );
+          })()
         ) : null}
 
         {/* 可折叠完整正文 */}

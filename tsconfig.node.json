@@ -7,8 +7,9 @@
     "strict": true,
     "skipLibCheck": true,
     "allowJs": true,
+    "checkJs": false,
     "types": ["node"],
     "noEmit": true
   },
-  "include": ["electron.vite.config.ts", "electron/**/*.ts"]
+  "include": ["electron.vite.config.ts", "electron/**/*.ts", "core/**/*.js", "scripts/patch-mcp/**/*.js"]
 }

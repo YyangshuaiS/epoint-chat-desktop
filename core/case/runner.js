@@ -202,7 +202,9 @@ export class CaseRunner {
     if (!item) throw new Error('Case 不存在');
     const todo = item.todoId ? this.store.get('SELECT * FROM todos WHERE id = ?', item.todoId) : null;
     if (todo) this.setAnalysisStatus(todo.id, 'running', { version: Number(todo.version || 1) });
-    const project = (this.config.projects || []).find((entry) => entry.id === item.projectId) || null;
+    const project = (this.config.projects || []).find(
+      (entry) => entry && (entry.id === item.projectId || entry.name === item.projectId)
+    ) || null;
     const facts = this.extractFacts(item);
     const claudeMdPath = project ? claudeMdPathOf(project) : '';
     const claudeSections = claudeMdPath ? readClaudeSections(claudeMdPath) : { exists: false, sections: [] };
@@ -507,6 +509,21 @@ export class CaseRunner {
    */
   resolveProjectFor({ conversation, text, todoRow } = {}) {
     const projects = this.config.projects || [];
+    const pinnedId = conversation && conversation.pinned_project_id ? String(conversation.pinned_project_id).trim() : '';
+    if (pinnedId) {
+      const pinnedProject = projects.find((entry) => entry && (entry.id === pinnedId || entry.name === pinnedId));
+      if (pinnedProject) {
+        return { project: pinnedProject, source: 'pinned', memberLabel: '', detail: '会话固定绑定' };
+      }
+    }
+    if (todoRow && String(todoRow.project_source || '') === 'pinned' && todoRow.project_id) {
+      const kept = projects.find(
+        (entry) => entry && (entry.id === todoRow.project_id || entry.name === todoRow.project_id)
+      );
+      if (kept) {
+        return { project: kept, source: 'pinned', memberLabel: '', detail: '沿用会话固定绑定' };
+      }
+    }
     if (conversation) {
       const people = resolveProjectByPeople({
         projects,

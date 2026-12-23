@@ -2,16 +2,19 @@ import { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { invoke } from '../../lib/ipc';
 import { fmtTime } from '../../lib/format';
+import { useAppStore } from '../../stores/appStore';
 
 export function AuditView() {
+  const notify = useAppStore((s) => s.notify);
   const [rows, setRows] = useState<any[]>([]);
 
   const load = async () => {
     try {
       const res = await invoke<any>('listAudit', { limit: 100 });
-      setRows(res?.items || res || []);
-    } catch {
-      /* ignore */
+      const list = Array.isArray(res?.items) ? res.items : Array.isArray(res) ? res : [];
+      setRows(list);
+    } catch (e) {
+      notify('error', `加载审计日志失败：${e instanceof Error ? e.message : String(e)}`);
     }
   };
 

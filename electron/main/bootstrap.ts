@@ -8,7 +8,7 @@
  * - 启动 5 个后台调度循环（同步、队列分析、批量解决复核、排查超时巡检、OA 消息轮询）
  * - 向 IPC 广播实时事件
  */
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveConfig, applyConfigPatch } from '../../core/config.js';
 import { dbPath, detectClientDir, detectSettingPath, dataDir } from '../../core/paths.js';
@@ -59,7 +59,22 @@ function createLogger(dir: string): Logger {
     const method = level === 'error' ? 'error' : level === 'warn' ? 'warn' : 'log';
     console[method](prefix, text);
     try {
-      appendFileSync(join(dir || dataDir(), 'desktop.log'), `${line}\n`, 'utf8');
+      const logFile = join(dir || dataDir(), 'desktop.log');
+      try {
+        // 超过 5MB 时单份轮转，防止日志无限膨胀
+        if (statSync(logFile).size > 5 * 1024 * 1024) {
+          const rotated = `${logFile}.1`;
+          try {
+            rmSync(rotated, { force: true });
+          } catch {
+            /* ignore */
+          }
+          renameSync(logFile, rotated);
+        }
+      } catch {
+        /* 日志文件尚不存在或轮转失败时继续追加 */
+      }
+      appendFileSync(logFile, `${line}\n`, 'utf8');
     } catch {
       /* 日志落盘失败不影响主流程 */
     }
@@ -217,13 +232,12 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
     caseRunner,
     sender,
     emit: (type: string, payload: unknown) => {
-      // 统一将核心引擎事件转为冒号风格并广播到渲染进程
+      // 统一将核心引擎事件转为冒号风格并广播到渲染进程（避免双发点号事件）
       const normalized = type.replace(/\./g, ':');
       emit(normalized, payload);
-      if (type !== normalized) emit(type, payload);
     }
   });
-  items.investigator = investigator;
+  (items as any).investigator = investigator;
   const oa = new OaService({
     store,
     config,
@@ -231,7 +245,7 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
     logger,
     llm,
     emit: (type: string, payload: unknown) => emit(type, payload)
-  });
+  } as any);
 
   try {
     const verified = oa.backfillVerifiedMailTemplates();
@@ -366,7 +380,7 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
     'OA 消息轮询',
     async () => {
       if (config.oaWidgetEnabled !== true) return null;
-      const poll = await oa.pollOnce();
+      const poll: Record<string, any> | null = await oa.pollOnce();
       const triage = await oa.triage({ limit: 50 });
       const autoHandle = config.oaAutoHandleEnabled === true ? await oa.runAutoHandle({ limit: 20 }) : null;
       if (!poll || !poll.skipped || poll.error || (triage && triage.processed) || (autoHandle && autoHandle.processed)) {
@@ -404,7 +418,13 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
       if (config.oaWidgetEnabled !== true) return null;
       const schedules = await oa.tickSchedules();
       const overdue = oa.cleanupOverdue();
-      if (schedules && !schedules.skipped) {
+      if (
+        schedules && !schedules.skipped
+        && ((schedules.fired || 0) > 0
+          || (schedules.cancelled || 0) > 0
+          || (schedules.p0Alerts || 0) > 0
+          || (overdue && (overdue.updated || 0) > 0))
+      ) {
         emit('oa:updated', {
           schedules: {
             fired: schedules.fired || 0,
@@ -424,7 +444,7 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
   later(() => {
     if (stopped || config.oaWidgetEnabled !== true) return;
     (async () => {
-      const poll = await oa.pollOnce();
+      const poll: Record<string, any> | null = await oa.pollOnce();
       const triage = await oa.triage({ limit: 50 });
       const autoHandle = config.oaAutoHandleEnabled === true ? await oa.runAutoHandle({ limit: 20 }) : null;
       if (!poll || !poll.skipped || poll.error || (triage && triage.processed) || (autoHandle && autoHandle.processed)) {

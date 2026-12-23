@@ -29,8 +29,8 @@ export function ReportsView() {
     try {
       const latest = await invoke<any>('latestReport');
       if (latest) setReport(latest);
-    } catch {
-      /* ignore */
+    } catch (e) {
+      notify('error', `加载最新日报失败：${e instanceof Error ? e.message : String(e)}`);
     }
   };
 

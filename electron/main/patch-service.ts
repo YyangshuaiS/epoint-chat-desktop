@@ -151,7 +151,7 @@ export async function applyPatch({
       ]
     });
     if (!check.ok) {
-      throw new Error(`补丁产物校验失败：${check.errors.join('；')}`);
+      throw new Error(`补丁产物校验失败：${(check.errors || []).join('；')}`);
     }
     if (dryRun) {
       return { ok: true, dryRun: true, changed: overrides.size, logs, message: '演练校验通过（未修改真实客户端）' };

@@ -7,10 +7,49 @@ import type { DesktopRuntime } from './bootstrap.js';
 import { openCodeLocation } from './ide-opener.js';
 import { inspectPatch, applyPatch, revertPatch } from './patch-service.js';
 import { readFileSync } from 'node:fs';
+import { extname, isAbsolute, relative, resolve } from 'node:path';
 import { detectAgentCwd, resolveAgentCwd } from '../../core/agents/project-cwd.js';
 import { scanAgents, readAgentFile } from '../../core/agents/discover.js';
 import { probeClaude } from '../../core/engines/claude-code.js';
+import { dataDir } from '../../core/paths.js';
 import type { OaWidgetManager } from './oa-widget.js';
+
+const BLOCKED_OPEN_EXTS = new Set([
+  '.exe', '.bat', '.cmd', '.com', '.msi', '.msp', '.ps1', '.psm1',
+  '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.scr', '.pif', '.lnk', '.hta', '.reg'
+]);
+
+function isWithinAllowedRoot(targetAbs: string, roots: string[]): boolean {
+  const normTarget = resolve(targetAbs);
+  for (const root of roots) {
+    if (!root) continue;
+    const normRoot = resolve(root);
+    const rel = relative(normRoot, normTarget);
+    if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectAllowedOpenRoots(config: Record<string, unknown>): string[] {
+  const roots: string[] = [];
+  try {
+    const d = dataDir(String(config.dataDir || ''));
+    if (d) roots.push(d);
+  } catch {
+    /* ignore */
+  }
+  if (config.clientDir) roots.push(String(config.clientDir));
+  const projects = Array.isArray(config.projects) ? (config.projects as Array<Record<string, unknown>>) : [];
+  for (const p of projects) {
+    for (const key of ['repoProject', 'repoProvince', 'repoProduct', 'agentCwd']) {
+      const v = String(p?.[key] || '').trim();
+      if (v) roots.push(v);
+    }
+  }
+  return roots;
+}
 
 export function registerIpc({
   runtime,
@@ -79,40 +118,44 @@ export function registerIpc({
 
     'dialog.pickDirectory': async (args) => {
       const win = getWindow();
-      const result = await dialog.showOpenDialog(win || undefined, {
+      const liveWin = win && !win.isDestroyed() ? win : null;
+      const opts = {
         title: String(args.title || '选择目录'),
         defaultPath: args.defaultPath ? String(args.defaultPath) : undefined,
-        properties: ['openDirectory']
-      });
+        properties: ['openDirectory'] as Array<'openDirectory'>
+      };
+      const result = liveWin ? await dialog.showOpenDialog(liveWin, opts) : await dialog.showOpenDialog(opts);
       if (result.canceled || !result.filePaths.length) return { canceled: true, path: '' };
       return { canceled: false, path: result.filePaths[0] };
     },
 
     'dialog.pickFile': async (args) => {
       const win = getWindow();
+      const liveWin = win && !win.isDestroyed() ? win : null;
       const filters =
         args.kind === 'json'
           ? [{ name: 'JSON', extensions: ['json'] }, { name: '所有文件', extensions: ['*'] }]
           : [{ name: '可执行文件', extensions: ['exe', 'cmd', 'bat'] }, { name: '所有文件', extensions: ['*'] }];
-      const result = await dialog.showOpenDialog(win || undefined, {
+      const opts = {
         title: String(args.title || '选择文件'),
         defaultPath: args.defaultPath ? String(args.defaultPath) : undefined,
-        properties: ['openFile'],
+        properties: ['openFile'] as Array<'openFile'>,
         filters
-      });
+      };
+      const result = liveWin ? await dialog.showOpenDialog(liveWin, opts) : await dialog.showOpenDialog(opts);
       if (result.canceled || !result.filePaths.length) return { canceled: true, path: '' };
       return { canceled: false, path: result.filePaths[0] };
     },
 
     /** 本机 Agent 自动检测（只读、已脱敏）。 */
     'agents.scan': () => ({
-      agents: scanAgents({ customAgents: (runtime.config.customAgents as any[]) || [] }),
+      agents: scanAgents({ customAgents: (runtime.config.customAgents as any) || [] } as any),
       scannedAt: Date.now()
     }),
 
     /** 预览已发现的 Agent 配置文件（路径受限、内容脱敏）。 */
     'agents.readFile': (args) =>
-      readAgentFile(String(args.path || ''), { customAgents: (runtime.config.customAgents as any[]) || [] }),
+      readAgentFile(String(args.path || ''), { customAgents: (runtime.config.customAgents as any) || [] } as any),
 
     /** claude 是否可用及版本，以及今日已用排查次数。 */
     'agents.claudeStatus': () => {
@@ -157,7 +200,19 @@ export function registerIpc({
         await shell.openExternal(target);
         return { ok: true };
       }
-      const err = await shell.openPath(target);
+      if (/^\\\\/.test(target)) {
+        throw new Error('安全限制：禁止直接打开 UNC 网络路径');
+      }
+      const resolvedTarget = resolve(target);
+      const ext = extname(resolvedTarget).toLowerCase();
+      if (ext && BLOCKED_OPEN_EXTS.has(ext)) {
+        throw new Error(`安全限制：禁止通过外部打开直接执行 ${ext} 文件`);
+      }
+      const allowedRoots = collectAllowedOpenRoots(runtime.config);
+      if (!isWithinAllowedRoot(resolvedTarget, allowedRoots)) {
+        throw new Error('安全限制：目标路径不在数据目录或已配置项目目录范围内');
+      }
+      const err = await shell.openPath(resolvedTarget);
       if (err) throw new Error(err);
       return { ok: true };
     },
@@ -328,24 +383,27 @@ export function registerIpc({
     },
 
     'window.minimize': () => {
-      getWindow()?.minimize();
+      const win = getWindow();
+      if (win && !win.isDestroyed()) win.minimize();
       return { ok: true };
     },
 
     'window.toggleMaximize': () => {
       const win = getWindow();
-      if (!win) return { maximized: false };
+      if (!win || win.isDestroyed()) return { maximized: false };
       if (win.isMaximized()) win.unmaximize();
       else win.maximize();
       return { maximized: win.isMaximized() };
     },
 
-    'window.isMaximized': () => ({
-      maximized: Boolean(getWindow()?.isMaximized())
-    }),
+    'window.isMaximized': () => {
+      const win = getWindow();
+      return { maximized: Boolean(win && !win.isDestroyed() && win.isMaximized()) };
+    },
 
     'window.close': () => {
-      getWindow()?.hide();
+      const win = getWindow();
+      if (win && !win.isDestroyed()) win.hide();
       return { ok: true };
     },
 
@@ -430,7 +488,7 @@ export function registerIpc({
       (result.data as Record<string, unknown>).apiKey = runtime.llm.getApiKeyStatus();
     }
     // updateConfig 修改 oaWidgetEnabled 后即时拉起或关闭浮窗，并同步托盘状态
-    if (op === 'updateConfig' && result.ok) {
+    if (op === 'updateConfig' && result.ok && (result.data as { ok?: boolean } | null)?.ok !== false) {
       if (oaWidget) {
         try {
           oaWidget.syncWithConfig();

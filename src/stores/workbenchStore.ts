@@ -1,5 +1,10 @@
 import { create } from 'zustand';
 import { invoke } from '../lib/ipc';
+import { useAppStore } from './appStore';
+
+function errMsg(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 export type QueueFilter = 'all' | 'actionable' | 'investigating' | 'private' | 'group';
 
@@ -89,15 +94,18 @@ interface WorkbenchState {
   search: string;
   items: TodoItem[];
   loadingList: boolean;
+  listReqSeq: number;
   selectedId: string;
   detail: TodoDetail | null;
   loadingDetail: boolean;
+  detailReqSeq: number;
   inspectorOpen: boolean;
   inspectorTab: 'conclusion' | 'code';
   draftTexts: Record<string, string>;
   investPhases: Record<string, { round: number; phase: string; detail: string }>;
   debounces: Record<string, { fireAt: number; delaySec: number }>;
   busyOp: string;
+  stoppingInvestigation: boolean;
   setFilter: (filter: QueueFilter) => void;
   setSearch: (search: string) => void;
   setInspectorOpen: (open: boolean) => void;
@@ -107,7 +115,7 @@ interface WorkbenchState {
   setDebounce: (todoId: string, info: { fireAt: number; delaySec: number }) => void;
   flushDebounce: (todoId: string) => Promise<void>;
   togglePin: (todoId: string, pinned: boolean) => Promise<void>;
-  setDueAt: (todoId: string, dueAt: number) => Promise<void>;
+  setDueAt: (todoId: string, dueAt: number) => Promise<boolean>;
   loadList: () => Promise<void>;
   selectTodo: (todoId: string) => Promise<void>;
   scanNow: () => Promise<{
@@ -137,15 +145,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   search: '',
   items: [],
   loadingList: false,
+  listReqSeq: 0,
   selectedId: '',
   detail: null,
   loadingDetail: false,
+  detailReqSeq: 0,
   inspectorOpen: true,
   inspectorTab: 'conclusion',
   draftTexts: {},
   investPhases: {},
   debounces: {},
   busyOp: '',
+  stoppingInvestigation: false,
 
   setFilter: (filter) => set({ filter }),
   setSearch: (search) => set({ search }),
@@ -158,42 +169,69 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setDebounce: (todoId, info) =>
     set((s) => ({ debounces: { ...s.debounces, [todoId]: info } })),
   flushDebounce: async (todoId) => {
-    await invoke('invest.flushDebounce', { todoId });
-    await get().loadList();
+    try {
+      await invoke('invest.flushDebounce', { todoId });
+      await get().loadList();
+    } catch (error) {
+      useAppStore.getState().notify('error', `立即触发排查失败：${errMsg(error)}`);
+    }
   },
   togglePin: async (todoId, pinned) => {
-    await invoke('todo.setPin', { todoId, pinned });
-    await get().loadList();
+    try {
+      await invoke('todo.setPin', { todoId, pinned });
+      await get().loadList();
+    } catch (error) {
+      useAppStore.getState().notify('error', `更新置顶状态失败：${errMsg(error)}`);
+    }
   },
   setDueAt: async (todoId, dueAt) => {
-    await invoke('todo.setDue', { todoId, dueAt });
-    await get().loadList();
+    try {
+      await invoke('todo.setDue', { todoId, dueAt });
+      await get().loadList();
+      return true;
+    } catch (error) {
+      useAppStore.getState().notify('error', `更新截止时间失败：${errMsg(error)}`);
+      return false;
+    }
   },
 
   loadList: async () => {
-    set({ loadingList: true });
+    const seq = get().listReqSeq + 1;
+    set({ loadingList: true, listReqSeq: seq });
     try {
       const res = await invoke<TodoItem[] | { items?: TodoItem[] }>('listTodos', { status: 'open', limit: 150 });
+      // 丢弃过期异步响应，防止慢返回的旧列表覆写最新状态
+      if (get().listReqSeq !== seq) return;
       const items = Array.isArray(res) ? res : (res?.items || []);
       set({ items });
       const current = get().selectedId;
       if (current && items.some((x) => x.id === current)) {
         await get().selectTodo(current);
-      } else if (items.length && !current) {
+      } else if (items.length) {
+        // 原选中项已移出队列或尚无选中时，统一回退到新列表首项，避免右侧滞留过期详情
         await get().selectTodo(items[0].id);
-      } else if (!items.length) {
+      } else {
         set({ selectedId: '', detail: null });
       }
+    } catch (error) {
+      if (get().listReqSeq === seq) {
+        useAppStore.getState().notify('error', `加载事项列表失败：${errMsg(error)}`);
+      }
     } finally {
-      set({ loadingList: false });
+      if (get().listReqSeq === seq) {
+        set({ loadingList: false });
+      }
     }
   },
 
   selectTodo: async (todoId) => {
     if (!todoId) return;
-    set({ selectedId: todoId, loadingDetail: true });
+    const seq = get().detailReqSeq + 1;
+    set({ selectedId: todoId, loadingDetail: true, detailReqSeq: seq });
     try {
       const detail = await invoke<TodoDetail>('openTodo', { todoId });
+      // 丢弃过期异步响应，防止慢返回的旧事项覆写当前选中事项详情
+      if (get().detailReqSeq !== seq || get().selectedId !== todoId) return;
       set((s) => {
         const nextTexts = { ...s.draftTexts };
         if (detail?.draft && nextTexts[todoId] === undefined) {
@@ -201,12 +239,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         }
         return { detail, draftTexts: nextTexts };
       });
+    } catch (error) {
+      if (get().detailReqSeq === seq) {
+        useAppStore.getState().notify('error', `加载事项详情失败：${errMsg(error)}`);
+      }
     } finally {
-      set({ loadingDetail: false });
+      if (get().detailReqSeq === seq) {
+        set({ loadingDetail: false });
+      }
     }
   },
 
   scanNow: async () => {
+    if (get().busyOp) return {};
     set({ busyOp: 'scan' });
     try {
       const res = await invoke<any>('scanTodos', { immediate: true });
@@ -218,6 +263,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   reviewAllResolutions: async () => {
+    if (get().busyOp) return {};
     set({ busyOp: 'reviewAll' });
     try {
       const res = await invoke<{ resolved?: number; suspected?: number }>('reviewResolutions', { limit: 15, force: true });
@@ -229,37 +275,48 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   startInvestigation: async (reset = false) => {
+    if (get().busyOp || get().stoppingInvestigation) return;
     const todoId = get().selectedId;
     if (!todoId) return;
     set({ busyOp: 'investigate' });
     try {
       await invoke('startInvestigation', { todoId, reset });
       await get().loadList();
+    } catch (error) {
+      useAppStore.getState().notify('error', `启动排查失败：${errMsg(error)}`);
     } finally {
       set({ busyOp: '' });
     }
   },
 
   stopInvestigation: async () => {
-    const todoId = get().selectedId;
+    const { busyOp, stoppingInvestigation, selectedId: todoId } = get();
+    if (stoppingInvestigation || (busyOp && busyOp !== 'investigate')) return;
     if (!todoId) return;
-    set({ busyOp: 'investigate' });
+    set({ stoppingInvestigation: true });
     try {
       await invoke('stopInvestigation', { todoId });
       await get().selectTodo(todoId);
+    } catch (error) {
+      useAppStore.getState().notify('error', `停止排查失败：${errMsg(error)}`);
     } finally {
-      set({ busyOp: '' });
+      set({ stoppingInvestigation: false });
     }
   },
 
   toggleSendMode: async () => {
     const current = get().detail?.investigation?.sendMode || 'auto';
     const next = current === 'auto' ? 'confirm' : 'auto';
-    await invoke('updateConfig', { values: { investFollowupSendMode: next } });
-    if (get().selectedId) await get().selectTodo(get().selectedId);
+    try {
+      await invoke('updateConfig', { values: { investFollowupSendMode: next } });
+      if (get().selectedId) await get().selectTodo(get().selectedId);
+    } catch (error) {
+      useAppStore.getState().notify('error', `切换追问发送模式失败：${errMsg(error)}`);
+    }
   },
 
   createManualDraft: async () => {
+    if (get().busyOp) return;
     const todoId = get().selectedId;
     if (!todoId) return;
     set({ busyOp: 'draft' });
@@ -267,29 +324,36 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const text = get().draftTexts[todoId] || '';
       await invoke('manualDraft', { todoId, replyText: text });
       await get().selectTodo(todoId);
+    } catch (error) {
+      useAppStore.getState().notify('error', `创建草稿失败：${errMsg(error)}`);
     } finally {
       set({ busyOp: '' });
     }
   },
 
   saveDraft: async () => {
+    if (get().busyOp) return;
     const detail = get().detail;
     const todoId = get().selectedId;
-    if (!detail?.draft || !todoId) return;
+    if (!detail?.draft || !todoId || detail.todo?.id !== todoId) return;
     set({ busyOp: 'save' });
     try {
       const text = get().draftTexts[todoId] ?? '';
       await invoke('updateDraft', { draftId: detail.draft.id, replyText: text });
       await get().selectTodo(todoId);
+    } catch (error) {
+      useAppStore.getState().notify('error', `保存草稿失败：${errMsg(error)}`);
     } finally {
       set({ busyOp: '' });
     }
   },
 
   sendDraft: async (opts = {}) => {
+    if (get().busyOp) return null;
     const detail = get().detail;
     const todoId = get().selectedId;
-    if (!detail?.draft || !todoId) return null;
+    // 强校验 detail 与当前选中项一致，杜绝跨会话错发
+    if (!detail?.draft || !todoId || detail.todo?.id !== todoId) return null;
     set({ busyOp: 'send' });
     try {
       const currentText = get().draftTexts[todoId] ?? detail.draft.replyText ?? '';
@@ -316,6 +380,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   completeTodo: async (todoId) => {
+    if (get().busyOp) return;
     const target = todoId || get().selectedId;
     if (!target) return;
     set({ busyOp: 'complete' });
@@ -323,33 +388,46 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       await invoke('completeTodo', { todoId: target });
       if (get().selectedId === target) set({ selectedId: '', detail: null });
       await get().loadList();
+    } catch (error) {
+      useAppStore.getState().notify('error', `标记完成失败：${errMsg(error)}`);
     } finally {
       set({ busyOp: '' });
     }
   },
 
   dismissTodo: async (todoId, scope = 'todo') => {
+    if (get().busyOp) return;
     set({ busyOp: 'dismiss' });
     try {
       await invoke('dismissTodo', { todoId, scope });
       if (get().selectedId === todoId) set({ selectedId: '', detail: null });
       await get().loadList();
+    } catch (error) {
+      useAppStore.getState().notify('error', `忽略事项失败：${errMsg(error)}`);
     } finally {
       set({ busyOp: '' });
     }
   },
 
   clearSuspected: async (todoId) => {
-    await invoke('clearSuspectedResolved', { todoId });
-    await get().loadList();
+    try {
+      await invoke('clearSuspectedResolved', { todoId });
+      await get().loadList();
+    } catch (error) {
+      useAppStore.getState().notify('error', `清除疑似已解决标记失败：${errMsg(error)}`);
+    }
   },
 
   reviewSingleResolution: async (todoId) => {
+    if (get().busyOp) return null;
     set({ busyOp: 'review' });
     try {
       const res = await invoke('reviewResolution', { todoId });
       await get().loadList();
       return res;
+    } catch (error) {
+      useAppStore.getState().notify('error', `检查解决状态失败：${errMsg(error)}`);
+      return null;
     } finally {
       set({ busyOp: '' });
     }

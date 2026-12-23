@@ -40,6 +40,23 @@ export function MessagesView() {
   const [summarizing, setSummarizing] = useState(false);
   const [summaryText, setSummaryText] = useState('');
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const convReqSeqRef = useRef(0);
+  const msgReqSeqRef = useRef(0);
+  const selectedIdRef = useRef('');
+  const scrollTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current !== null) {
+        window.clearTimeout(scrollTimerRef.current);
+        scrollTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const applyPreset = (days: number) => {
     const f = todayStr(-days);
@@ -51,6 +68,8 @@ export function MessagesView() {
   };
 
   const loadMessages = async (conversationId: string, range?: { fromMs: number; toMs: number }) => {
+    const seq = ++msgReqSeqRef.current;
+    selectedIdRef.current = conversationId;
     setSelectedId(conversationId);
     setSummaryText('');
     const fromMs = range ? range.fromMs : dateStartMs(from);
@@ -62,15 +81,24 @@ export function MessagesView() {
         to: toMs,
         limit: 300
       });
+      if (seq !== msgReqSeqRef.current) return;
       const list = Array.isArray(res) ? res : (res?.messages || res?.items || []);
       setMessages(list);
-      setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'auto' }), 30);
+      if (scrollTimerRef.current !== null) {
+        window.clearTimeout(scrollTimerRef.current);
+      }
+      scrollTimerRef.current = window.setTimeout(() => {
+        scrollTimerRef.current = null;
+        chatEndRef.current?.scrollIntoView({ behavior: 'auto' });
+      }, 30);
     } catch (e) {
+      if (seq !== msgReqSeqRef.current) return;
       notify('error', e instanceof Error ? e.message : String(e));
     }
   };
 
   const loadConversations = async (opts?: { fromStr?: string; toStr?: string; typeOverride?: 'all' | '1' | '3' }) => {
+    const seq = ++convReqSeqRef.current;
     setLoading(true);
     const fStr = opts?.fromStr ?? from;
     const tStr = opts?.toStr ?? to;
@@ -85,20 +113,27 @@ export function MessagesView() {
         keyword: keyword.trim(),
         limit: 200
       });
+      if (seq !== convReqSeqRef.current) return;
       const list = Array.isArray(res) ? res : (res?.conversations || res?.items || []);
       setConversations(list);
       if (list.length) {
-        const keep = list.find((c: any) => (c.conversationId || c.id) === selectedId);
+        const currentSelected = selectedIdRef.current;
+        const keep = list.find((c: any) => (c.conversationId || c.id) === currentSelected);
         const targetId = keep ? (keep.conversationId || keep.id) : (list[0].conversationId || list[0].id);
         await loadMessages(targetId, { fromMs, toMs });
       } else {
+        msgReqSeqRef.current += 1;
+        selectedIdRef.current = '';
         setSelectedId('');
         setMessages([]);
       }
     } catch (e) {
+      if (seq !== convReqSeqRef.current) return;
       notify('error', e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      if (seq === convReqSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 

@@ -1,7 +1,7 @@
 /**
  * Electron Main 进程入口。
  */
-import { app, BrowserWindow, shell } from 'electron';
+import { app, BrowserWindow, dialog, shell } from 'electron';
 import { join } from 'node:path';
 import { createDesktopRuntime, type DesktopRuntime } from './bootstrap.js';
 import { registerIpc } from './ipc.js';
@@ -18,6 +18,10 @@ let cleanupNotifier: (() => void) | null = null;
 let cleanupTrayEvents: (() => void) | null = null;
 let trayBridgeTimer: ReturnType<typeof setInterval> | null = null;
 let isQuitting = false;
+
+function getLiveMainWindow(): BrowserWindow | null {
+  return mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+}
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -45,15 +49,20 @@ function createWindow() {
   });
 
   mainWindow.once('ready-to-show', () => {
-    mainWindow?.show();
+    const win = getLiveMainWindow();
+    win?.show();
   });
 
   // 点击关闭按钮默认隐藏到系统托盘
   mainWindow.on('close', (event) => {
     if (!isQuitting) {
       event.preventDefault();
-      mainWindow?.hide();
+      getLiveMainWindow()?.hide();
     }
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -70,14 +79,17 @@ function createWindow() {
   }
 }
 
-app.on('second-instance', () => {
-  if (!mainWindow) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
-});
+if (gotLock) {
+  app.on('second-instance', () => {
+    const win = getLiveMainWindow();
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  });
 
-app.whenReady().then(async () => {
+  app.whenReady()
+    .then(async () => {
   runtime = await createDesktopRuntime();
   createWindow();
   oaWidget = new OaWidgetManager({ runtime });
@@ -150,17 +162,17 @@ app.whenReady().then(async () => {
   };
   cleanupIpc = registerIpc({
     runtime,
-    getWindow: () => mainWindow,
+    getWindow: () => getLiveMainWindow(),
     oaWidget,
     onConfigChanged: () => syncTrayIndicator()
   });
   cleanupNotifier = setupNotifier({
     runtime,
-    getWindow: () => mainWindow
+    getWindow: () => getLiveMainWindow()
   });
-  registerShortcuts(() => mainWindow);
+  registerShortcuts(() => getLiveMainWindow());
   setupTray({
-    getWindow: () => mainWindow,
+    getWindow: () => getLiveMainWindow(),
     onSync: () => {
       runtime?.syncer.run({ incremental: true }).catch(() => {});
     },
@@ -191,9 +203,20 @@ app.whenReady().then(async () => {
   });
   // 启动时按总开关拉起浮窗（关闭状态不创建窗口）
   oaWidget.syncWithConfig();
-});
+    })
+    .catch((error) => {
+      const msg = error instanceof Error ? error.stack || error.message : String(error);
+      console.error('[main] 应用初始化失败：', msg);
+      try {
+        dialog.showErrorBox('新点通讯工作台启动失败', error instanceof Error ? error.message : String(error));
+      } catch {
+        /* 弹窗失败时直接退出 */
+      }
+      isQuitting = true;
+      app.quit();
+    });
 
-app.on('before-quit', () => {
+  app.on('before-quit', () => {
   isQuitting = true;
   unregisterShortcuts();
   // 主程序退出时同步销毁独立浮窗，并先把位置落盘
@@ -222,10 +245,11 @@ app.on('before-quit', () => {
     runtime.dispose();
     runtime = null;
   }
-});
+  });
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin' && isQuitting) {
-    app.quit();
-  }
-});
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin' && isQuitting) {
+      app.quit();
+    }
+  });
+}

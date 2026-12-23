@@ -227,6 +227,7 @@ export const useOaStore = create<OaStoreState>((set, get) => ({
   },
 
   runAutoHandle: async (limit = 50, options = {}) => {
+    if (get().autoRunning) return null;
     set({ autoRunning: true });
     try {
       const res = await invoke('oaRunAutoHandle', { limit, forceDryRun: Boolean(options?.forceDryRun) });

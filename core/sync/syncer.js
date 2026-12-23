@@ -157,8 +157,13 @@ export class Syncer {
       added += await this.fetchDownward({ type, targetId, id, since: localNewest });
     }
 
-    // 历史续拉：若上次没拉完（complete=0），从已加载的最早时间继续向上，而不是每次重头翻
-    if (state && !Number(state.complete) && Number(state.oldest_loaded) > 0) {
+    // 历史续拉：
+    // - complete=1 表示该会话历史已完整同步到底，增量同步只需 fetchDownward，跳过向上历史翻页；
+    // - complete=0 且有 oldest_loaded 时，从已加载的最早时间继续向上续拉；
+    // - 首次同步（无 state）从 localNewest || 0 开始向上拉取。
+    if (state && Number(state.complete) === 1) {
+      hasMore = false;
+    } else if (state && !Number(state.complete) && Number(state.oldest_loaded) > 0) {
       cursor = Number(state.oldest_loaded);
     } else {
       cursor = localNewest || 0;
@@ -331,9 +336,10 @@ export class Syncer {
          AND (m.sender_name IS NULL OR m.sender_name = '' OR m.sender_name = substr(m.sender_id, 1, 8))
        LIMIT 600`
     );
+    const knownProfiles = this.profileNames();
     const unknown = rows
       .map((row) => row.senderId)
-      .filter((id) => id && id.length > 8 && !this.profileNames().has(id));
+      .filter((id) => id && id.length > 8 && !knownProfiles.has(id));
     if (!unknown.length) return { resolved: 0 };
 
     let resolved = 0;
@@ -387,10 +393,6 @@ export class Syncer {
     const row = this.store.get('SELECT COUNT(*) AS n FROM messages');
     return row ? Number(row.n) : 0;
   }
-}
-
-function total(list) {
-  return Array.isArray(list) ? list.length : 0;
 }
 
 const MAX_RAW_JSON = 8192;

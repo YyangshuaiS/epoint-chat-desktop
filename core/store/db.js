@@ -224,7 +224,9 @@ export async function openStore(path) {
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA synchronous = NORMAL');
   db.exec('PRAGMA foreign_keys = ON');
+  db.exec('PRAGMA busy_timeout = 5000');
 
+  let txDepth = 0;
   const store = {
     path,
     db,
@@ -244,20 +246,30 @@ export async function openStore(path) {
       const stmt = db.prepare(sql);
       return stmt.get(...params);
     },
-    /** 在一个事务里执行同步函数。 */
+    /** 在一个事务里执行同步函数（支持 SAVEPOINT 嵌套事务）。 */
     transaction(fn) {
-      db.exec('BEGIN');
+      const depth = txDepth;
+      const sp = `sp_${depth}`;
+      db.exec(depth === 0 ? 'BEGIN' : `SAVEPOINT ${sp}`);
+      txDepth += 1;
       try {
         const result = fn();
-        db.exec('COMMIT');
+        db.exec(depth === 0 ? 'COMMIT' : `RELEASE SAVEPOINT ${sp}`);
         return result;
       } catch (error) {
         try {
-          db.exec('ROLLBACK');
+          if (depth === 0) {
+            db.exec('ROLLBACK');
+          } else {
+            db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+            db.exec(`RELEASE SAVEPOINT ${sp}`);
+          }
         } catch {
           /* 回滚失败时保留原始错误 */
         }
         throw error;
+      } finally {
+        txDepth = Math.max(0, txDepth - 1);
       }
     },
     close() {
@@ -337,7 +349,11 @@ function backupDatabase(store, fromVersion) {
       .filter((name) => /^panel-v\d+-\d+\.db$/.test(name))
       .sort()
       .reverse();
-    for (const name of files.slice(6)) rmSync(join(dir, name), { force: true });
+    for (const name of files.slice(6)) {
+      rmSync(join(dir, name), { force: true });
+      rmSync(join(dir, `${name}-wal`), { force: true });
+      rmSync(join(dir, `${name}-shm`), { force: true });
+    }
   } catch {
     /* 清理失败不影响迁移 */
   }

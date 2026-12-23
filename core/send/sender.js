@@ -15,6 +15,7 @@ export class Sender {
     this.config = config;
     this.logger = logger;
     this.caseRunner = caseRunner;
+    this.inFlight = new Set();
   }
 
   /** 客户端是否可用（发送前探测）。 */
@@ -159,30 +160,36 @@ export class Sender {
     const hash = createHash('sha1').update(`${conversationType}_${targetId}_${body}`).digest('hex').slice(0, 16);
     const idempotencyKey = `${conversationId || `${conversationType}_${targetId}`}_${hash}`;
 
-    // 60 秒内相同内容视为重复
-    const duplicated = this.store.get(
-      "SELECT * FROM audit WHERE action = 'send.ok' AND target = ? AND created_at > ? ORDER BY created_at DESC LIMIT 1",
-      idempotencyKey,
-      Date.now() - 60 * 1000
-    );
-    if (duplicated) {
-      const payload = safeJson(duplicated.payload) || {};
-      return { ok: true, duplicate: true, messageUId: payload.messageUId || '', messageId: payload.messageId || 0 };
+    // 进程内并发防重入锁，消除异步 bridge.sendMessage 期间的 TOCTOU 窗口
+    if (this.inFlight.has(idempotencyKey)) {
+      return { ok: false, code: 'IN_FLIGHT', message: '相同内容正在发送中，请勿重复提交' };
     }
-
-    // 人工路径：单会话 5 分钟内 ≤3 条；自动路径另有每日上限（在 autoFollowup 里判）
-    const recent = this.store.get(
-      `SELECT COUNT(*) AS n FROM audit WHERE action IN ('send.ok','send.fail') AND result = 'ok'
-       AND json_extract(payload, '$.conversationId') = ? AND created_at > ?`,
-      conversationId || '',
-      Date.now() - 5 * 60 * 1000
-    );
-    if (recent && Number(recent.n) >= 3) {
-      this.audit('send.rate_limited', idempotencyKey, { kind, conversationId }, 'skip');
-      return { ok: false, code: 'RATE_LIMITED', message: '同一会话 5 分钟内发送已达 3 条' };
-    }
+    this.inFlight.add(idempotencyKey);
 
     try {
+      // 60 秒内相同内容视为重复
+      const duplicated = this.store.get(
+        "SELECT * FROM audit WHERE action = 'send.ok' AND target = ? AND created_at > ? ORDER BY created_at DESC LIMIT 1",
+        idempotencyKey,
+        Date.now() - 60 * 1000
+      );
+      if (duplicated) {
+        const payload = safeJson(duplicated.payload) || {};
+        return { ok: true, duplicate: true, messageUId: payload.messageUId || '', messageId: payload.messageId || 0 };
+      }
+
+      // 人工路径：单会话 5 分钟内 ≤3 条；自动路径另有每日上限（在 autoFollowup 里判）
+      const recent = this.store.get(
+        `SELECT COUNT(*) AS n FROM audit WHERE action IN ('send.ok','send.fail') AND result = 'ok'
+         AND json_extract(payload, '$.conversationId') = ? AND created_at > ?`,
+        conversationId || '',
+        Date.now() - 5 * 60 * 1000
+      );
+      if (recent && Number(recent.n) >= 3) {
+        this.audit('send.rate_limited', idempotencyKey, { kind, conversationId }, 'skip');
+        return { ok: false, code: 'RATE_LIMITED', message: '同一会话 5 分钟内发送已达 3 条' };
+      }
+
       // 标注由 Host 统一追加，客户端侧不再重复追加（markAi:false）
       const finalText = body.includes('本消息由 AI 助手代发') ? body : `${body}\n\n—— 本消息由 AI 助手代发`;
       const response = await this.bridge.sendMessage({
@@ -227,6 +234,8 @@ export class Sender {
       const message = error instanceof Error ? error.message : String(error);
       this.audit('send.fail', idempotencyKey, { kind, conversationId, message }, 'fail');
       return { ok: false, code: 'SEND_FAILED', message };
+    } finally {
+      this.inFlight.delete(idempotencyKey);
     }
   }
 

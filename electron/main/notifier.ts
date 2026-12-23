@@ -43,7 +43,7 @@ export function setupNotifier({
     const notification = new Notification({ title, body });
     notification.on('click', () => {
       const win = getWindow();
-      if (!win) return;
+      if (!win || win.isDestroyed()) return;
       if (win.isMinimized()) win.restore();
       win.show();
       win.focus();
