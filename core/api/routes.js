@@ -664,7 +664,8 @@ export function createApi(deps) {
       if (!oa) throw new Error('OA 模块未初始化');
       return oa.triage({
         limit: clamp(Number(args && args.limit), 1, 200, 50),
-        force: Boolean(args && args.force)
+        force: Boolean(args && args.force),
+        allowWhenDisabled: Boolean(args && args.allowWhenDisabled)
       });
     },
 

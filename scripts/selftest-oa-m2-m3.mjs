@@ -20,6 +20,7 @@ import { join } from 'node:path';
 import { openStore } from '../core/store/db.js';
 import { resolveConfig } from '../core/config.js';
 import { OaService } from '../core/oa/service.js';
+import { createApi } from '../core/api/routes.js';
 import { MockOaAdapter, MOCK_OA_TYPES, MOCK_OA_RAW_MESSAGES } from '../core/oa/mock-adapter.js';
 import { categoryOf, evaluateRules, extractDeadline } from '../core/oa/rules.js';
 
@@ -670,6 +671,52 @@ try {
     assert.deepEqual(cleaned.messageGuids, ['mock-msg-006']);
     const overdueRow = store.get("SELECT followup_status FROM oa_verdicts WHERE message_guid = 'mock-msg-006'");
     assert.equal(overdueRow.followup_status, 'overdue');
+
+    store.close();
+  }
+
+  // ================================================================ 手动触发 allowWhenDisabled 增量研判
+  {
+    const store = await openStore(join(workDir, 'allow-when-disabled.db'));
+    const config = resolveConfig({ oaUseMock: true, oaWidgetEnabled: false });
+    const clock = Date.now();
+    const adapter = new MockOaAdapter();
+    const oa = new OaService({
+      store,
+      config,
+      bridge: null,
+      adapter,
+      llm: null,
+      logger,
+      now: () => clock
+    });
+
+    // 手动强制同步入库（即使总开关关闭）
+    const synced = await oa.syncOnce({ force: true });
+    assert.equal(synced.skipped, false);
+    assert.ok(synced.inserted > 0);
+
+    // 默认 triage 在总开关关闭时仍跳过
+    const skippedRes = await oa.triage({ limit: 50 });
+    assert.equal(skippedRes.skipped, true);
+    assert.equal(skippedRes.reason, 'disabled');
+    assert.equal(skippedRes.processed, 0);
+
+    // 传入 allowWhenDisabled: true 时通过 API 路由也能正常增量研判，并正确给未读任务接收确认打标
+    const dispatch = createApi({ ctx: null, config, store, oa, logger });
+    const firstManual = await dispatch({ op: 'oaTriage', args: { limit: 50, allowWhenDisabled: true } });
+    assert.equal(firstManual.ok, true);
+    assert.equal(firstManual.data.skipped, false);
+    assert.equal(firstManual.data.processed, synced.inserted);
+    const meta = oa.readVerdictMeta();
+    const hasTaskConfirm = Object.values(meta).some((entry) => entry && entry.autoHandleCandidate === 'task_confirm');
+    assert.equal(hasTaskConfirm, true, 'allowWhenDisabled 研判后应正确写入 task_confirm 候选标记');
+
+    // 再次 allowWhenDisabled（未传 force）只处理增量，不重复重研判已缓存消息
+    const secondManual = await dispatch({ op: 'oaTriage', args: { limit: 50, allowWhenDisabled: true } });
+    assert.equal(secondManual.ok, true);
+    assert.equal(secondManual.data.skipped, false);
+    assert.equal(secondManual.data.processed, 0, 'allowWhenDisabled 不应触发全量重研判');
 
     store.close();
   }

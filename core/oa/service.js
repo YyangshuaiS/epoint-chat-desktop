@@ -1306,11 +1306,12 @@ export class OaService {
   }
 
   /**
-   * 批量研判未研判/内容变更的消息（或 force: true 重研判）。
-   * L1 直接定性项不调用 LLM；其余交由 L2 AI，不可用/异常时降级纯规则。
+   * 批量研判未研判/内容变更的消息（或 force: true 全量重研判）。
+   * - 总开关关闭时默认跳过，传入 allowWhenDisabled: true 可在手动触发时仅研判待研判消息而不触发全量重研判。
+   * - L1 直接定性项不调用 LLM；其余交由 L2 AI，不可用/异常时降级纯规则。
    */
-  async triage({ limit = 50, force = false } = {}) {
-    if (!this.enabled() && !force) {
+  async triage({ limit = 50, force = false, allowWhenDisabled = false } = {}) {
+    if (!this.enabled() && !force && !allowWhenDisabled) {
       return { skipped: true, reason: 'disabled', processed: 0, aiCalls: 0, fallback: 0, items: [] };
     }
     if (this.triaging) {

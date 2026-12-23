@@ -308,6 +308,17 @@ export function OaView() {
         notify('error', formatOaSyncError(rawErr, missing));
       } else if (sync?.skipped) {
         notify('info', `同步已跳过（${sync.reason || '已有任务运行中'}）`);
+      } else if (triage?.skipped) {
+        const triageReason =
+          triage.reason === 'disabled'
+            ? 'OA 总开关未开启'
+            : triage.reason === 'already-running'
+              ? '已有研判任务运行中'
+              : triage.reason || '已跳过';
+        notify(
+          'warning',
+          `同步完成（新增 ${sync?.inserted || 0}、更新 ${sync?.updated || 0}），但研判已跳过（${triageReason}）`
+        );
       } else {
         notify(
           'success',
@@ -401,13 +412,23 @@ export function OaView() {
     try {
       const res = await oa.runAutoHandle(50, { forceDryRun });
       setDryRunResult(res);
+      const isDryRun = res?.dryRun !== undefined ? Boolean(res.dryRun) : autoHandleDryRun;
       if (res?.skipped) {
-        notify('info', res.reason === 'disabled' ? '自动办理总开关处于关闭状态，演练未执行' : `演练未执行：${res.reason || ''}`);
+        notify(
+          'info',
+          res.reason === 'disabled'
+            ? '自动办理总开关处于关闭状态，未执行'
+            : `${isDryRun ? '演练' : '自动办理'}未执行：${res.reason || ''}`
+        );
       } else {
-        const skippedText = res?.skippedAlreadyLogged ? `，跳过已演练 ${res.skippedAlreadyLogged} 条` : '';
+        const skippedText = res?.skippedAlreadyLogged
+          ? `，跳过${isDryRun ? '已演练' : '已办理'} ${res.skippedAlreadyLogged} 条`
+          : '';
         notify(
           'success',
-          `Dry-Run 演练完成：新增处理 ${res?.processed || 0} 条${skippedText}${res?.dryRun ? '（仅演练，未真实提交）' : ''}`
+          isDryRun
+            ? `Dry-Run 演练完成：新增处理 ${res?.processed || 0} 条${skippedText}（仅演练，未真实提交）`
+            : `自动办理执行完成：新增处理 ${res?.processed || 0} 条${skippedText}`
         );
       }
     } catch (e) {
@@ -1249,7 +1270,9 @@ export function OaView() {
                 className="p-3 rounded-lg border text-[12px] space-y-1.5"
                 style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
               >
-                <div className="font-medium">本次演练结果</div>
+                <div className="font-medium">
+                  {dryRunResult.dryRun !== false ? '本次演练结果' : '本次执行结果'}
+                </div>
                 {dryRunResult.skipped ? (
                   <div style={{ color: 'var(--warning)' }}>
                     未执行：{dryRunResult.reason === 'disabled' ? '自动办理总开关关闭（设置页可开启，默认保持关闭）' : dryRunResult.reason}
@@ -1257,8 +1280,10 @@ export function OaView() {
                 ) : (
                   <div className="flex items-center gap-3 flex-wrap" style={{ color: 'var(--text-secondary)' }}>
                     <span>本次新增处理 {dryRunResult.processed || 0} 条</span>
-                    <span>跳过已演练 {dryRunResult.skippedAlreadyLogged || 0} 条</span>
-                    <span>模式：{dryRunResult.dryRun ? 'Dry-Run（未真实提交）' : '真实执行'}</span>
+                    <span>
+                      跳过{dryRunResult.dryRun !== false ? '已演练' : '已办理'} {dryRunResult.skippedAlreadyLogged || 0} 条
+                    </span>
+                    <span>模式：{dryRunResult.dryRun !== false ? 'Dry-Run（未真实提交）' : '真实执行'}</span>
                     <span>发生降级：{dryRunResult.degraded ? '是' : '否'}</span>
                     <span>触达每日上限：{dryRunResult.stoppedByDailyLimit ? '是' : '否'}</span>
                   </div>

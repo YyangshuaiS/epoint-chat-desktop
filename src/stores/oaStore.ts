@@ -191,7 +191,7 @@ export const useOaStore = create<OaStoreState>((set, get) => ({
       set({ triaging: true });
       let triage: any = null;
       try {
-        triage = await invoke('oaTriage', { limit: 50 });
+        triage = await invoke('oaTriage', { limit: 50, allowWhenDisabled: true });
       } catch (error) {
         triage = { error: errorText(error) };
       }
