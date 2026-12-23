@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { TitleBar } from './components/layout/TitleBar';
 import { NavRail } from './components/layout/NavRail';
 import { CommandPalette } from './components/layout/CommandPalette';
+import { UpdateModal } from './components/UpdateModal';
 import { WorkbenchView } from './features/workbench/WorkbenchView';
 import { MessagesView } from './features/messages/MessagesView';
 import { ReportsView } from './features/reports/ReportsView';
@@ -11,6 +12,7 @@ import { OaView } from './features/oa/OaView';
 import { useAppStore } from './stores/appStore';
 import { useWorkbenchStore } from './stores/workbenchStore';
 import { useOaStore } from './stores/oaStore';
+import { useUpdaterStore, type UpdaterStateSnapshot } from './stores/updaterStore';
 import { subscribeEvents } from './lib/ipc';
 
 export function App() {
@@ -33,6 +35,7 @@ export function App() {
   useEffect(() => {
     refreshStatus();
     loadList();
+    useUpdaterStore.getState().loadState();
 
     const unsub = subscribeEvents((event) => {
       if (event.type === 'sync:progress') {
@@ -89,6 +92,10 @@ export function App() {
         useOaStore.getState().refreshFromEvent();
       } else if (event.type === 'oaWidget:state') {
         useOaStore.setState({ widgetState: event.payload as any });
+      } else if (event.type === 'updater:status') {
+        useUpdaterStore.getState().applyRemoteState(event.payload as UpdaterStateSnapshot);
+      } else if (event.type === 'updater:openModal') {
+        useUpdaterStore.getState().openModal();
       } else if (
         event.type === 'item:updated' ||
         event.type === 'invest:concluded' ||
@@ -129,6 +136,7 @@ export function App() {
       </div>
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+      <UpdateModal />
 
       {/* 全局 Toast */}
       {toasts.length ? (

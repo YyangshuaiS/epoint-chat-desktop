@@ -25,8 +25,10 @@ let currentState: TrayState = 'connecting';
 let currentTheme: TrayTheme | null = null;
 let currentTooltip = '';
 let currentStatusLabel = '';
+let currentUpdateMenuLabel = '';
 let onSyncHandler: (() => void) | null = null;
 let onQuitHandler: (() => void) | null = null;
+let onCheckUpdateHandler: (() => void) | null = null;
 let getWindowHandler: (() => BrowserWindow | null) | null = null;
 let themeListener: (() => void) | null = null;
 const iconCache = new Map<string, NativeImage>();
@@ -128,10 +130,24 @@ function rebuildContextMenu() {
     { type: 'separator' },
     { label: '打开工作台', click: showWindow },
     { label: '立即同步消息', click: () => onSyncHandler?.() },
+    {
+      label: currentUpdateMenuLabel || '检查更新',
+      click: () => {
+        showWindow();
+        onCheckUpdateHandler?.();
+      }
+    },
     { type: 'separator' },
     { label: '退出', click: () => onQuitHandler?.() }
   ]);
   tray.setContextMenu(menu);
+}
+
+export function setTrayUpdateLabel(label: string) {
+  const next = String(label || '');
+  if (currentUpdateMenuLabel === next) return;
+  currentUpdateMenuLabel = next;
+  rebuildContextMenu();
 }
 
 export function setTrayState(state: TrayState, tooltip?: string, statusLabel?: string) {
@@ -168,20 +184,24 @@ export function refreshTrayTheme() {
 export function setupTray({
   getWindow,
   onSync,
+  onCheckUpdate,
   onQuit
 }: {
   getWindow: () => BrowserWindow | null;
   onSync: () => void;
+  onCheckUpdate?: () => void;
   onQuit: () => void;
 }) {
   if (tray) return tray;
   getWindowHandler = getWindow;
   onSyncHandler = onSync;
+  onCheckUpdateHandler = onCheckUpdate || null;
   onQuitHandler = onQuit;
   currentState = 'connecting';
   currentTheme = detectTaskbarTheme();
   currentTooltip = DEFAULT_TOOLTIP;
   currentStatusLabel = DEFAULT_STATUS_LABEL;
+  currentUpdateMenuLabel = '';
 
   tray = new Tray(loadTrayIcon(currentTheme, currentState));
   tray.setToolTip(currentTooltip);
@@ -216,7 +236,9 @@ export function destroyTray() {
   currentTheme = null;
   currentTooltip = '';
   currentStatusLabel = '';
+  currentUpdateMenuLabel = '';
   onSyncHandler = null;
+  onCheckUpdateHandler = null;
   onQuitHandler = null;
   getWindowHandler = null;
   iconCache.clear();

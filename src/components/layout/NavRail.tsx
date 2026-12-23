@@ -9,6 +9,7 @@ import {
   Inbox
 } from 'lucide-react';
 import { useAppStore, type NavTab } from '../../stores/appStore';
+import { useUpdaterStore } from '../../stores/updaterStore';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof CheckSquare }> = [
   { id: 'workbench', label: '排查工作台', icon: CheckSquare },
@@ -20,8 +21,21 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof CheckSquare }> 
 
 export function NavRail() {
   const { tab, setTab, status, navExpanded, toggleNavExpanded } = useAppStore();
+  const updaterInfo = useUpdaterStore((s) => s.info);
   const openCount = status?.counts?.open || 0;
   const apiKeyOk = Boolean(status?.apiKey?.configured);
+  const updateHasAction =
+    updaterInfo?.status === 'available' ||
+    updaterInfo?.status === 'downloaded' ||
+    updaterInfo?.status === 'downloading';
+  const updateBadgeLabel =
+    updaterInfo?.status === 'downloaded'
+      ? '待重启'
+      : updaterInfo?.status === 'downloading'
+        ? `${Math.round(updaterInfo.progress?.percent || 0)}%`
+        : updaterInfo?.status === 'available'
+          ? '有更新'
+          : '';
 
   return (
     <aside
@@ -97,15 +111,34 @@ export function NavRail() {
         </div>
         <button
           onClick={() => setTab('settings')}
-          title={navExpanded ? undefined : '系统设置'}
-          className={`h-9 rounded-lg flex items-center ${navExpanded ? 'px-2.5 gap-2.5 justify-start' : 'justify-center'} transition-colors cursor-pointer`}
+          title={navExpanded ? undefined : updateBadgeLabel ? `系统设置（${updateBadgeLabel}）` : '系统设置'}
+          className={`relative h-9 rounded-lg flex items-center ${navExpanded ? 'px-2.5 gap-2.5 justify-start' : 'justify-center'} transition-colors cursor-pointer`}
           style={{
             backgroundColor: tab === 'settings' ? 'var(--brand-soft)' : 'transparent',
             color: tab === 'settings' ? 'var(--brand)' : 'var(--text-secondary)'
           }}
         >
           <Settings className="w-[18px] h-[18px] shrink-0" />
-          {navExpanded ? <span className="text-[13px] font-medium truncate">系统设置</span> : null}
+          {navExpanded ? <span className="text-[13px] font-medium truncate flex-1 text-left">系统设置</span> : null}
+          {updateHasAction ? (
+            navExpanded ? (
+              <span
+                className="px-1.5 h-[18px] rounded-full text-[10px] font-semibold flex items-center justify-center text-white shrink-0"
+                style={{
+                  backgroundColor: updaterInfo?.status === 'downloaded' ? 'var(--success)' : 'var(--brand)'
+                }}
+              >
+                {updateBadgeLabel}
+              </span>
+            ) : (
+              <span
+                className="absolute top-1 right-1.5 w-2 h-2 rounded-full"
+                style={{
+                  backgroundColor: updaterInfo?.status === 'downloaded' ? 'var(--success)' : 'var(--brand)'
+                }}
+              />
+            )
+          ) : null}
         </button>
       </div>
     </aside>

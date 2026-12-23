@@ -1,3 +1,5 @@
+import { normalizeFeedUrl } from './updater/policy.js';
+
 /**
  * 配置读取与默认值。
  *
@@ -166,7 +168,15 @@ export const DEFAULT_CONFIG = {
   /** 勿扰开始时间（HH:MM，默认 22:00）。 */
   oaDndStart: '22:00',
   /** 勿扰结束时间（HH:MM，默认次日 08:00）。 */
-  oaDndEnd: '08:00'
+  oaDndEnd: '08:00',
+
+  // ---- 应用本体在线自动更新 ----
+  /** 启动时自动检测新版本（默认开启，检测到新版本先弹窗由用户决定下载或忽略）。 */
+  autoCheckUpdate: true,
+  /** 自定义更新源 URL（留空自动使用腾讯云加速源 + GitHub Releases 回退）。 */
+  updateFeedUrl: '',
+  /** 已忽略自动弹窗提醒的版本号（手动点「检测更新」仍会显示）。 */
+  ignoredUpdateVersion: ''
 };
 
 function isObject(value) {
@@ -325,6 +335,14 @@ export const CONFIG_FIELDS = [
     help: '支持跨午夜，例如 22:00 到次日 08:00' },
   { key: 'oaDndEnd', group: 'oa', label: '勿扰结束时间（HH:MM）', type: 'text', placeholder: '08:00' },
 
+  { key: 'autoCheckUpdate', group: 'update', label: '启动时自动检测更新', type: 'boolean',
+    help: '开启后启动应用会自动静默检测新版本，发现更新时弹窗提示下载或忽略' },
+  { key: 'updateFeedUrl', group: 'update', label: '自定义更新源 URL（可选）', type: 'text',
+    placeholder: '留空默认使用腾讯云加速源，失败自动回退 GitHub Releases',
+    help: '填写内网或自建静态更新目录（需包含 latest.yml 与安装包），仅支持 http:// 或 https://' },
+  { key: 'ignoredUpdateVersion', group: 'update', label: '已忽略的版本号', type: 'text', maxLength: 64,
+    help: '自动检测命中此版本时不再弹窗提醒，仍可在设置页手动检测更新' },
+
   { key: 'investEngine', group: 'auto', label: '排查引擎', type: 'select',
     options: ['auto', 'claude-code', 'quick'],
     help: 'auto=检测到 Claude Code 且项目目录有效就在该目录启动它排查，否则用内置检索；quick=只用内置检索。排查阶段 Agent 强制只读' },
@@ -464,6 +482,9 @@ export function normalizeFieldValue(field, value) {
     return list.map((item) => (field.normalizeItem ? field.normalizeItem(item) : item));
   }
   const text = String(value == null ? '' : value).trim();
+  if (field.key === 'updateFeedUrl' && text) {
+    return normalizeFeedUrl(text);
+  }
   if (field.maxLength && text.length > field.maxLength) throw new Error('长度不能超过 ' + field.maxLength);
   return text;
 }

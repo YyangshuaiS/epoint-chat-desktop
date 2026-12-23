@@ -20,7 +20,8 @@ const scripts = [
   'selftest-oa-m4-m6.mjs',
   'selftest-oa-m5.mjs',
   'selftest-oa-mail-deep.mjs',
-  'selftest-bugfix-regressions.mjs'
+  'selftest-bugfix-regressions.mjs',
+  'selftest-updater.mjs'
 ];
 
 let failed = 0;

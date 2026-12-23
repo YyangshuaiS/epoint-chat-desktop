@@ -40,16 +40,23 @@ jobs:
           pnpm run build
           pnpm exec electron-builder --win --publish never
 
+      - name: Extract Release Notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: node scripts/extract-release-notes.mjs "${{ github.ref_name }}" release-notes.md
+
+      - name: Inject Release Notes into latest.yml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: node scripts/inject-release-notes-yml.mjs dist/latest.yml release-notes.md
+
       - name: Upload Build Artifacts (Manual Run)
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: epoint-chat-desktop-win-x64
-          path: dist/*.exe
-
-      - name: Extract Release Notes
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: node scripts/extract-release-notes.mjs "${{ github.ref_name }}" release-notes.md
+          path: |
+            dist/*.exe
+            dist/*.exe.blockmap
+            dist/latest.yml
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -58,7 +65,12 @@ jobs:
         shell: pwsh
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $assets = @(Get-ChildItem dist\*.exe | ForEach-Object { $_.FullName })
+          $assets = @()
+          $assets += @(Get-ChildItem dist\*.exe -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+          $assets += @(Get-ChildItem dist\*.exe.blockmap -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+          if (Test-Path dist\latest.yml) {
+            $assets += (Resolve-Path dist\latest.yml).Path
+          }
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release edit $tag --title $tag --notes-file release-notes.md --draft=false
@@ -66,3 +78,49 @@ jobs:
           } else {
             gh release create $tag @assets --title $tag --notes-file release-notes.md
           }
+
+      - name: Sync Update Feed to Cloud Server (SSH)
+        if: startsWith(github.ref, 'refs/tags/v') && secrets.UPDATE_SSH_HOST != '' && secrets.UPDATE_SSH_KEY != ''
+        env:
+          UPDATE_SSH_HOST: ${{ secrets.UPDATE_SSH_HOST }}
+          UPDATE_SSH_PORT: ${{ secrets.UPDATE_SSH_PORT }}
+          UPDATE_SSH_USER: ${{ secrets.UPDATE_SSH_USER }}
+          UPDATE_SSH_KEY: ${{ secrets.UPDATE_SSH_KEY }}
+          UPDATE_REMOTE_DIR: ${{ secrets.UPDATE_REMOTE_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PORT="${UPDATE_SSH_PORT:-22}"
+          USER="${UPDATE_SSH_USER:-ubuntu}"
+          REMOTE_DIR="${UPDATE_REMOTE_DIR:-/var/www/epoint-chat-desktop}"
+
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' "$UPDATE_SSH_KEY" > "$HOME/.ssh/update_deploy_key"
+          chmod 600 "$HOME/.ssh/update_deploy_key"
+          ssh-keyscan -p "$PORT" "$UPDATE_SSH_HOST" >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
+
+          SSH_OPTS=(-i "$HOME/.ssh/update_deploy_key" -p "$PORT" -o StrictHostKeyChecking=accept-new -o BatchMode=yes)
+          SCP_OPTS=(-i "$HOME/.ssh/update_deploy_key" -P "$PORT" -o StrictHostKeyChecking=accept-new -o BatchMode=yes)
+
+          ssh "${SSH_OPTS[@]}" "${USER}@${UPDATE_SSH_HOST}" "mkdir -p '${REMOTE_DIR}'"
+
+          # 1. 先上传安装包与差分块文件
+          for f in dist/*.exe dist/*.exe.blockmap; do
+            [ -f "$f" ] || continue
+            scp "${SCP_OPTS[@]}" "$f" "${USER}@${UPDATE_SSH_HOST}:${REMOTE_DIR}/"
+          done
+
+          # 2. 最后通过临时文件原子替换 latest.yml，避免客户端读到半截文件
+          if [ -f dist/latest.yml ]; then
+            scp "${SCP_OPTS[@]}" dist/latest.yml "${USER}@${UPDATE_SSH_HOST}:${REMOTE_DIR}/latest.yml.tmp"
+            ssh "${SSH_OPTS[@]}" "${USER}@${UPDATE_SSH_HOST}" "mv -f '${REMOTE_DIR}/latest.yml.tmp' '${REMOTE_DIR}/latest.yml'"
+          fi
+
+          # 3. 仅保留最近 2 个版本的安装包与 blockmap，控制云服务器磁盘占用
+          ssh "${SSH_OPTS[@]}" "${USER}@${UPDATE_SSH_HOST}" "
+            set -e
+            cd '${REMOTE_DIR}'
+            ls -1t *.exe 2>/dev/null | tail -n +3 | while IFS= read -r old_exe; do
+              rm -f \"\$old_exe\" \"\${old_exe}.blockmap\"
+            done
+          "

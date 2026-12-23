@@ -13,6 +13,7 @@ import { scanAgents, readAgentFile } from '../../core/agents/discover.js';
 import { probeClaude } from '../../core/engines/claude-code.js';
 import { dataDir } from '../../core/paths.js';
 import type { OaWidgetManager } from './oa-widget.js';
+import type { DesktopUpdater } from './updater.js';
 
 const BLOCKED_OPEN_EXTS = new Set([
   '.exe', '.bat', '.cmd', '.com', '.msi', '.msp', '.ps1', '.psm1',
@@ -55,11 +56,13 @@ export function registerIpc({
   runtime,
   getWindow,
   oaWidget,
+  updater,
   onConfigChanged
 }: {
   runtime: DesktopRuntime;
   getWindow: () => BrowserWindow | null;
   oaWidget?: OaWidgetManager | null;
+  updater?: DesktopUpdater | null;
   onConfigChanged?: () => void;
 }) {
   const desktopHandlers: Record<string, (args: Record<string, unknown>) => Promise<unknown> | unknown> = {
@@ -464,6 +467,41 @@ export function registerIpc({
         });
       }
       return { ok: true };
+    },
+
+    'updater.getState': () => {
+      if (!updater) throw new Error('在线更新服务未初始化');
+      return updater.getState();
+    },
+
+    'updater.check': (args) => {
+      if (!updater) throw new Error('在线更新服务未初始化');
+      return updater.checkForUpdates({ manual: args?.manual !== false });
+    },
+
+    'updater.download': () => {
+      if (!updater) throw new Error('在线更新服务未初始化');
+      return updater.downloadUpdate();
+    },
+
+    'updater.ignore': (args) => {
+      if (!updater) throw new Error('在线更新服务未初始化');
+      return updater.ignoreVersion(args?.version ? String(args.version) : undefined);
+    },
+
+    'updater.clearIgnored': () => {
+      if (!updater) throw new Error('在线更新服务未初始化');
+      return updater.clearIgnoredVersion();
+    },
+
+    'updater.install': () => {
+      if (!updater) throw new Error('在线更新服务未初始化');
+      return updater.installNow();
+    },
+
+    'updater.openReleases': () => {
+      if (!updater) throw new Error('在线更新服务未初始化');
+      return updater.openReleasesPage();
     }
   };
 

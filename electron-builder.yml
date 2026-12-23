@@ -21,9 +21,13 @@ win:
     - target: nsis
       arch:
         - x64
+publish:
+  - provider: generic
+    url: https://81.70.25.91:23846
 nsis:
   artifactName: ${name}-setup-${version}-${arch}.${ext}
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
+  deleteAppDataOnUninstall: false

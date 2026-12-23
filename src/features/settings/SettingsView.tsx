@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { KeyRound, FolderOpen, CheckCircle2, Trash2, Plus, Save, Play, RefreshCw, Wrench, RotateCcw, Bell, AlertTriangle, Monitor } from 'lucide-react';
+import { KeyRound, FolderOpen, CheckCircle2, Trash2, Plus, Save, Play, RefreshCw, Wrench, RotateCcw, Bell, AlertTriangle, Monitor, Download, ExternalLink, Sparkles, ShieldCheck } from 'lucide-react';
 import { invoke } from '../../lib/ipc';
 import { useAppStore } from '../../stores/appStore';
+import { useUpdaterStore } from '../../stores/updaterStore';
 import { ProjectsSection } from './ProjectsSection';
 import { AgentsSection } from './AgentsSection';
 
@@ -45,6 +46,16 @@ interface LlmStatusInfo extends KeyStatusInfo {
 
 export function SettingsView() {
   const { notify, refreshStatus } = useAppStore();
+  const {
+    info: updaterInfo,
+    busy: updaterBusy,
+    loadState: loadUpdaterState,
+    checkForUpdates,
+    openModal: openUpdateModal,
+    installNow: installUpdateNow,
+    clearIgnored: clearIgnoredUpdate,
+    openReleases: openUpdateReleases
+  } = useUpdaterStore();
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [fallbackKeyInput, setFallbackKeyInput] = useState('');
   const [keyStatus, setKeyStatus] = useState<LlmStatusInfo | null>(null);
@@ -117,6 +128,7 @@ export function SettingsView() {
       }
     })();
     loadOaWidgetState();
+    loadUpdaterState();
     return () => {
       active = false;
     };
@@ -303,8 +315,14 @@ export function SettingsView() {
   const handleSaveConfig = async () => {
     setSaving(true);
     try {
-      // 剔除由独立卡片管理的数组配置，避免用旧快照覆写「项目管理」「人员与项目归属」「自定义 Agent」
-      const { projects: _projects, customAgents: _customAgents, followupTemplates: _templates, ...scalarValues } = values;
+      // 剔除由独立卡片管理的数组配置与忽略版本字段，避免用旧快照覆写
+      const {
+        projects: _projects,
+        customAgents: _customAgents,
+        followupTemplates: _templates,
+        ignoredUpdateVersion: _ignoredUpdateVersion,
+        ...scalarValues
+      } = values;
       const res = await invoke<any>('updateConfig', { values: scalarValues });
       if (res?.ok === false) {
         notify('error', res.error || '保存失败');
@@ -421,6 +439,218 @@ export function SettingsView() {
             <span>{saving ? '保存中…' : '保存运行配置'}</span>
           </button>
         </div>
+
+      {/* 应用本体检测与在线更新 */}
+      <section className="p-4 rounded-xl border space-y-3" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2 min-w-0">
+            <Sparkles className="w-4 h-4 shrink-0" style={{ color: 'var(--brand)' }} />
+            <span className="font-semibold text-[14px]">应用版本与在线更新</span>
+            <span
+              className="px-2 py-0.5 rounded font-mono text-[11px]"
+              style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+            >
+              当前本体 v{updaterInfo?.currentVersion || '—'}
+            </span>
+            {updaterInfo?.status === 'downloaded' ? (
+              <span
+                className="text-[11px] px-2 py-0.5 rounded-full font-medium"
+                style={{ backgroundColor: 'var(--success-soft)', color: 'var(--success)' }}
+              >
+                v{updaterInfo.latestVersion} 已就绪，待重启安装
+              </span>
+            ) : updaterInfo?.status === 'available' ? (
+              <span
+                className="text-[11px] px-2 py-0.5 rounded-full font-medium"
+                style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
+              >
+                发现新版本 v{updaterInfo.latestVersion}
+              </span>
+            ) : updaterInfo?.status === 'downloading' ? (
+              <span
+                className="text-[11px] px-2 py-0.5 rounded-full font-medium"
+                style={{ backgroundColor: 'var(--brand-soft)', color: 'var(--brand)' }}
+              >
+                下载中 {Math.round(updaterInfo.progress?.percent || 0)}%
+              </span>
+            ) : updaterInfo?.status === 'not-available' ? (
+              <span
+                className="text-[11px] px-2 py-0.5 rounded-full"
+                style={{ backgroundColor: 'var(--success-soft)', color: 'var(--success)' }}
+              >
+                已是最新版本
+              </span>
+            ) : updaterInfo?.status === 'unsupported' ? (
+              <span
+                className="text-[11px] px-2 py-0.5 rounded-full"
+                style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
+              >
+                开发调试模式
+              </span>
+            ) : null}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            {updaterInfo?.status === 'downloaded' ? (
+              <button
+                onClick={installUpdateNow}
+                className="flex items-center gap-1.5 px-3 h-7 rounded text-[12px] font-medium text-white cursor-pointer"
+                style={{ backgroundColor: 'var(--success)' }}
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>立即重启并更新</span>
+              </button>
+            ) : null}
+            {updaterInfo?.status === 'available' || updaterInfo?.status === 'downloading' ? (
+              <button
+                onClick={openUpdateModal}
+                className="flex items-center gap-1.5 px-3 h-7 rounded text-[12px] font-medium text-white cursor-pointer"
+                style={{ backgroundColor: 'var(--brand)' }}
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{updaterInfo.status === 'downloading' ? '查看下载进度' : '查看更新内容'}</span>
+              </button>
+            ) : null}
+            <button
+              onClick={async () => {
+                // 检测前先将最新的更新源/自动检测配置落盘生效
+                try {
+                  const res = await invoke<any>('updateConfig', {
+                    values: {
+                      autoCheckUpdate: values.autoCheckUpdate !== false,
+                      updateFeedUrl: String(values.updateFeedUrl || '').trim()
+                    }
+                  });
+                  if (res?.ok === false) {
+                    notify('error', res.error || '更新源配置无效');
+                    return;
+                  }
+                } catch (e) {
+                  notify('error', e instanceof Error ? e.message : String(e));
+                  return;
+                }
+                await checkForUpdates(true);
+              }}
+              disabled={updaterBusy || updaterInfo?.status === 'checking' || updaterInfo?.status === 'downloading'}
+              className="flex items-center gap-1 px-3 h-7 rounded text-[12px] border hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${updaterBusy || updaterInfo?.status === 'checking' ? 'animate-spin' : ''}`} />
+              <span>{updaterBusy || updaterInfo?.status === 'checking' ? '检测中…' : '检测更新'}</span>
+            </button>
+            <button
+              onClick={openUpdateReleases}
+              className="flex items-center gap-1 px-2.5 h-7 rounded text-[12px] border hover:bg-[var(--bg-hover)] cursor-pointer"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+            >
+              <ExternalLink className="w-3 h-3" />
+              <span>发布页</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 下载进度条 */}
+        {updaterInfo?.status === 'downloading' ? (
+          <div
+            className="p-2.5 rounded-lg border space-y-1.5"
+            style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+          >
+            <div className="flex items-center justify-between text-[11px]">
+              <span>正在下载 v{updaterInfo.latestVersion}（{(updaterInfo.progress?.percent || 0).toFixed(1)}%）</span>
+              <span className="font-mono" style={{ color: 'var(--text-muted)' }}>
+                {updaterInfo.progress?.bytesPerSecond
+                  ? `${(updaterInfo.progress.bytesPerSecond / (1024 * 1024)).toFixed(2)} MB/s`
+                  : ''}
+              </span>
+            </div>
+            <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-hover)' }}>
+              <div
+                className="h-full rounded-full transition-[width] duration-200"
+                style={{ width: `${Math.min(100, Math.max(0, updaterInfo.progress?.percent || 0))}%`, backgroundColor: 'var(--brand)' }}
+              />
+            </div>
+          </div>
+        ) : null}
+
+        {/* 错误提示 */}
+        {updaterInfo?.status === 'error' && updaterInfo.error ? (
+          <div
+            className="p-2.5 rounded-lg border text-[12px] flex items-start gap-2"
+            style={{ backgroundColor: 'var(--danger-soft)', borderColor: 'var(--danger)' }}
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--danger)' }} />
+            <span className="break-words">{updaterInfo.error}</span>
+          </div>
+        ) : null}
+
+        {/* 已忽略版本提示 */}
+        {updaterInfo?.ignoredVersion ? (
+          <div
+            className="px-3 py-2 rounded-lg border text-[12px] flex items-center justify-between gap-2"
+            style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+          >
+            <span style={{ color: 'var(--text-secondary)' }}>
+              已忽略版本 <span className="font-mono">v{updaterInfo.ignoredVersion}</span> 的自动弹窗提醒（手动点「检测更新」仍可下载）
+            </span>
+            <button
+              onClick={clearIgnoredUpdate}
+              className="px-2.5 h-6 rounded text-[11px] border hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              恢复提醒
+            </button>
+          </div>
+        ) : null}
+
+        {/* 自动检测开关与自定义更新源 */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+          <label
+            className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg border cursor-pointer"
+            style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+          >
+            <div className="min-w-0">
+              <div className="text-[12px] font-medium">启动时自动检测更新</div>
+              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                发现新版本先弹窗展示更新内容，由你决定下载或忽略
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={values.autoCheckUpdate !== false}
+              onChange={(e) => setValues((v) => ({ ...v, autoCheckUpdate: e.target.checked }))}
+              className="w-4 h-4 accent-[var(--brand)] shrink-0 cursor-pointer"
+            />
+          </label>
+
+          <div
+            className="px-3 py-2 rounded-lg border space-y-1"
+            style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+          >
+            <div className="text-[12px] font-medium">自定义更新源 URL（可选）</div>
+            <input
+              type="text"
+              value={values.updateFeedUrl || ''}
+              onChange={(e) => setValues((v) => ({ ...v, updateFeedUrl: e.target.value }))}
+              placeholder="留空默认：腾讯云加速源 → GitHub Releases 自动回退"
+              className="w-full h-7 px-2.5 rounded border text-[11.5px] font-mono outline-none"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+          <span className="flex items-center gap-1.5">
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} />
+            <span>静默覆盖安装仅更新程序本体，不会覆盖本地配置、API Key 与数据库（~/.epoint-chat-desktop）。</span>
+          </span>
+          <span>
+            {updaterInfo?.checkedAt
+              ? `上次检测：${new Date(updaterInfo.checkedAt).toLocaleString('zh-CN', { hour12: false })}`
+              : '尚未检测'}
+            {updaterInfo?.activeFeed ? ` · 通道：${updaterInfo.activeFeed.label}` : ''}
+          </span>
+        </div>
+      </section>
 
       {/* DeepSeek 官方 API Key */}
       <section className="p-4 rounded-xl border space-y-3" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>

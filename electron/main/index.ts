@@ -5,19 +5,56 @@ import { app, BrowserWindow, dialog, shell } from 'electron';
 import { join } from 'node:path';
 import { createDesktopRuntime, type DesktopRuntime } from './bootstrap.js';
 import { registerIpc } from './ipc.js';
-import { setupTray, destroyTray, resolveAppIconPath, setTrayState, type TrayState } from './tray.js';
+import { setupTray, destroyTray, resolveAppIconPath, setTrayState, setTrayUpdateLabel, type TrayState } from './tray.js';
 import { setupNotifier } from './notifier.js';
 import { registerShortcuts, unregisterShortcuts } from './shortcuts.js';
 import { OaWidgetManager } from './oa-widget.js';
+import { DesktopUpdater } from './updater.js';
 
 let mainWindow: BrowserWindow | null = null;
 let runtime: DesktopRuntime | null = null;
 let oaWidget: OaWidgetManager | null = null;
+let updater: DesktopUpdater | null = null;
 let cleanupIpc: (() => void) | null = null;
 let cleanupNotifier: (() => void) | null = null;
 let cleanupTrayEvents: (() => void) | null = null;
 let trayBridgeTimer: ReturnType<typeof setInterval> | null = null;
 let isQuitting = false;
+
+function cleanupBeforeQuit() {
+  isQuitting = true;
+  unregisterShortcuts();
+  if (updater) {
+    updater.dispose();
+    updater = null;
+  }
+  // 主程序退出时同步销毁独立浮窗，并先把位置落盘
+  if (oaWidget) {
+    oaWidget.destroy();
+    oaWidget = null;
+  }
+  if (cleanupNotifier) {
+    cleanupNotifier();
+    cleanupNotifier = null;
+  }
+  if (cleanupIpc) {
+    cleanupIpc();
+    cleanupIpc = null;
+  }
+  if (trayBridgeTimer) {
+    clearInterval(trayBridgeTimer);
+    trayBridgeTimer = null;
+  }
+  if (cleanupTrayEvents) {
+    cleanupTrayEvents();
+    cleanupTrayEvents = null;
+  }
+  destroyTray();
+  if (runtime) {
+    runtime.dispose();
+    runtime = null;
+  }
+}
 
 function getLiveMainWindow(): BrowserWindow | null {
   return mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
@@ -160,10 +197,29 @@ if (gotLock) {
         syncTrayIndicator();
       });
   };
+  updater = new DesktopUpdater({
+    runtime,
+    prepareQuitForUpdate: () => {
+      cleanupBeforeQuit();
+    },
+    onStateChanged: (state) => {
+      if (state.status === 'downloaded' && state.latestVersion) {
+        setTrayUpdateLabel(`重启并更新到 v${state.latestVersion}`);
+      } else if (state.status === 'available' && state.latestVersion) {
+        setTrayUpdateLabel(`发现新版本 v${state.latestVersion}`);
+      } else if (state.status === 'downloading') {
+        const pct = Math.round(state.progress?.percent || 0);
+        setTrayUpdateLabel(`正在下载更新（${pct}%）`);
+      } else {
+        setTrayUpdateLabel('');
+      }
+    }
+  });
   cleanupIpc = registerIpc({
     runtime,
     getWindow: () => getLiveMainWindow(),
     oaWidget,
+    updater,
     onConfigChanged: () => syncTrayIndicator()
   });
   cleanupNotifier = setupNotifier({
@@ -176,11 +232,20 @@ if (gotLock) {
     onSync: () => {
       runtime?.syncer.run({ incremental: true }).catch(() => {});
     },
+    onCheckUpdate: () => {
+      const state = updater?.getState();
+      if (state && (state.status === 'available' || state.status === 'downloaded' || state.status === 'downloading')) {
+        runtime?.emit('updater:openModal', {});
+      } else {
+        updater?.checkForUpdates({ manual: true }).catch(() => {});
+      }
+    },
     onQuit: () => {
       isQuitting = true;
       app.quit();
     }
   });
+  updater.scheduleStartupCheck(15_000);
   syncTrayIndicator();
   probeBridge();
   trayBridgeTimer = setInterval(probeBridge, 60_000);
@@ -217,34 +282,7 @@ if (gotLock) {
     });
 
   app.on('before-quit', () => {
-  isQuitting = true;
-  unregisterShortcuts();
-  // 主程序退出时同步销毁独立浮窗，并先把位置落盘
-  if (oaWidget) {
-    oaWidget.destroy();
-    oaWidget = null;
-  }
-  if (cleanupNotifier) {
-    cleanupNotifier();
-    cleanupNotifier = null;
-  }
-  if (cleanupIpc) {
-    cleanupIpc();
-    cleanupIpc = null;
-  }
-  if (trayBridgeTimer) {
-    clearInterval(trayBridgeTimer);
-    trayBridgeTimer = null;
-  }
-  if (cleanupTrayEvents) {
-    cleanupTrayEvents();
-    cleanupTrayEvents = null;
-  }
-  destroyTray();
-  if (runtime) {
-    runtime.dispose();
-    runtime = null;
-  }
+    cleanupBeforeQuit();
   });
 
   app.on('window-all-closed', () => {
