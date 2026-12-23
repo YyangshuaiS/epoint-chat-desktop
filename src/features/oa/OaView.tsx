@@ -108,6 +108,34 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+const OA_PATCH_TOOL_NAMES = [
+  'get_oa_message_types',
+  'get_oa_messages',
+  'open_oa_url',
+  'execute_oa_task_confirm',
+  'fetch_oa_mail_detail'
+];
+
+function isOaPatchMissingError(message: string): boolean {
+  if (!message) return false;
+  if (/EpointMsg\s*客户端尚未升级\s*OA\s*MCP\s*补丁/.test(message)) return true;
+  if (/unknown\s+tool/i.test(message) && OA_PATCH_TOOL_NAMES.some((name) => message.includes(name))) {
+    return true;
+  }
+  return false;
+}
+
+function formatOaSyncError(raw: string, missingTools?: string[]): string {
+  if (isOaPatchMissingError(raw)) {
+    const missing = missingTools?.length
+      ? missingTools
+      : OA_PATCH_TOOL_NAMES.filter((name) => raw.includes(name));
+    const detail = missing.length ? `（缺少：${missing.join(', ')}）` : '';
+    return `EpointMsg 客户端尚未应用或升级 OA 扩展补丁${detail}。请前往「系统设置 → EpointMsg 客户端发送补丁」点击「一键打补丁 / 升级补丁」，并完全重启 EpointMsg 客户端后重试。`;
+  }
+  return raw;
+}
+
 function priorityRank(priority?: string | null): number {
   if (priority === 'P0') return 0;
   if (priority === 'P1') return 1;
@@ -132,6 +160,7 @@ function sortMessages(list: OaMessage[]): OaMessage[] {
  */
 export function OaView() {
   const notify = useAppStore((s) => s.notify);
+  const setAppTab = useAppStore((s) => s.setTab);
   const oa = useOaStore();
   const [tab, setTab] = useState<OaTab>('triage');
   const [priorityFilter, setPriorityFilter] = useState<'ALL' | 'P0' | 'P1' | 'P2'>('ALL');
@@ -274,7 +303,9 @@ export function OaView() {
     try {
       const { sync, triage } = await oa.syncAndTriage();
       if (sync?.error || triage?.error) {
-        notify('error', sync?.error || triage?.error);
+        const rawErr = sync?.error || triage?.error;
+        const missing = useOaStore.getState().status?.capabilities?.missingTools;
+        notify('error', formatOaSyncError(rawErr, missing));
       } else if (sync?.skipped) {
         notify('info', `同步已跳过（${sync.reason || '已有任务运行中'}）`);
       } else {
@@ -284,7 +315,9 @@ export function OaView() {
         );
       }
     } catch (e) {
-      notify('error', errorText(e));
+      const rawErr = errorText(e);
+      const missing = useOaStore.getState().status?.capabilities?.missingTools;
+      notify('error', formatOaSyncError(rawErr, missing));
     }
   };
 
@@ -387,6 +420,9 @@ export function OaView() {
   const autoModeLabel = !autoHandleEnabled ? '关闭' : autoHandleDryRun ? 'Dry-Run 演练' : '真实执行';
   const autoModeColor = !autoHandleEnabled ? 'var(--text-muted)' : autoHandleDryRun ? 'var(--warning)' : 'var(--danger)';
   const capabilities = oa.status?.capabilities || {};
+  const missingOaTools: string[] = Array.isArray(capabilities.missingTools) ? capabilities.missingTools : [];
+  const showOaPatchBanner =
+    capabilities.mode === 'mcp' && capabilities.patched === false && missingOaTools.length > 0;
 
   return (
     <div className="flex-1 min-w-0 flex flex-col min-h-0">
@@ -439,6 +475,32 @@ export function OaView() {
       {/* 子标签页 1：待办归纳 */}
       {tab === 'triage' ? (
         <div className="flex-1 min-h-0 flex flex-col">
+          {showOaPatchBanner ? (
+            <div
+              className="shrink-0 px-4 py-2.5 border-b flex items-center justify-between gap-3 text-[12px]"
+              style={{
+                backgroundColor: 'rgba(245, 158, 11, 0.12)',
+                borderColor: 'rgba(245, 158, 11, 0.35)',
+                color: 'var(--text-primary)'
+              }}
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--warning)' }} />
+                <div className="min-w-0 leading-relaxed">
+                  <span>
+                    当前 EpointMsg 客户端尚未应用或升级 OA 扩展补丁（缺少：{missingOaTools.join(', ')}）。请前往「系统设置 → EpointMsg 客户端发送补丁」点击「一键打补丁 / 升级补丁」，并完全退出后重新启动 EpointMsg 客户端。
+                  </span>
+                </div>
+              </div>
+              <button
+                onClick={() => setAppTab('settings')}
+                className="shrink-0 px-2.5 h-7 rounded-md text-[11.5px] font-medium text-white cursor-pointer whitespace-nowrap"
+                style={{ backgroundColor: 'var(--warning)' }}
+              >
+                前往系统设置
+              </button>
+            </div>
+          ) : null}
           <div
             className="shrink-0 px-4 py-2 border-b flex items-center gap-2 flex-wrap"
             style={{ backgroundColor: 'var(--bg-base)', borderColor: 'var(--border-subtle)' }}
