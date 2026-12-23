@@ -1,5 +1,22 @@
 # 更新日志
 
+## v0.3.4 (2026-12-23)
+
+### 安全与边界加固
+- **修复客户端进程探测命令注入漏洞**：`scripts/patch-mcp/client-detect.js` 全面改为 `execFileSync` 并通过环境变量传递客户端目录，消除 PowerShell / `cmd.exe` 字符串拼接风险。
+- **补齐 OA 自动办理分级高风险红线与强制演练保护**：`OaAutoHandler.run()` 恢复步骤 2 高风险流程硬编码拒绝（非 `task_confirm` 插件全文本强检、`task_confirm` 拦截审批/报销/人事/发文等高风险流程类型），并修复 `forceDryRun: true` 在真实执行配置下未强制走演练模式的问题。
+- **收紧外部打开与 IDE 跳转路径边界**：`desktop.openExternal` 禁止打开 UNC 路径与可执行文件并限制在数据目录/项目目录白名单内；`ide.openLocation` 防目录穿越、支持 `agentCwd` 根目录、对 `vscode://`/`cursor://` 做 URI 分段编码，并为 `.cmd/.bat` IDE 启动增加安全封装与子进程异常监听。
+
+### 核心引擎、同步与存储修复
+- **修复会话增量同步重复向上翻页与 N+1 查询**：`Syncer` 在历史已完整（`complete = 1`）时跳过向上翻页循环，避免每次新消息重拉全量历史导致卡顿与写放大；`enrichNames()` 缓存资料查询并清理死代码。
+- **修复项目归属与会话固定绑定（`pinned`）一致性**：LLM 返回的项目显示名落库时统一归一化为 `project.id`，下游检索/排查/筛选向下兼容历史按名称落库的记录；会话手动固定绑定项目在建卡、合并、启动回填（`backfillProjectByPeople`）、`CaseRunner` 与 `codeSearch` 全链路保持最高优先级，不再被人员推断覆盖。
+- **加固 Electron 主进程、SQLite 与子进程生命周期**：单实例锁失败立即阻断 `app.whenReady()` 避免双开并发写库；补齐启动异常弹窗兜底、`mainWindow` 销毁防护、5MB 日志轮转与 `OaWidgetManager.setMode()` 关闭态防护；SQLite 增加 `busy_timeout = 5000`、`SAVEPOINT` 嵌套事务及过期 `-wal` 清理；修复 `Sender.deliver` 内存并发锁、`mentionedOf` `@提及` 误判、`DeepSeekLlm` 主动取消误报超时与双故障冷却重置、`Claude Code` 并发闸门取消死锁及退出时孤儿进程清理、自定义 `dataDir` 导出错位与 OA 提醒每 30 秒无效广播。
+
+### 前端稳定性与交互修复
+- **新增全局渲染异常边界与竞态防护**：主窗口与 OA 桌面浮窗均挂载 `ErrorBoundary`；为工作台详情/列表加载、消息流、OA 浮窗详情与刷新引入递增请求序号守卫，发送草稿前强校验目标一致性，解除排查中「停止排查」按钮被阻塞的问题，并修复 `nav:openOa` 跳转定位被加载态清空的问题。
+- **修复表单与定时器问题**：项目管理卡片改为稳定内部 `_uid` key 与受控输入（修改项目 `id` 不再失焦、导入 JSON 即时刷新）；补齐多处异步 IPC 错误提示与定时清理；开启真实双端 TypeScript 类型检查（`tsconfig.node.json` + `tsconfig.web.json`）并实现零报错与 19/19 自测全通过。
+- **OA 体验细节完善**：未安装新版 OA MCP 补丁时展示友好引导横幅；关闭浮窗开关时仍支持在主面板手动增量拉取与研判，并修正真实执行模式下的 UI 提示文案。
+
 ## v0.3.3 (2026-12-20)
 
 ### 新功能
