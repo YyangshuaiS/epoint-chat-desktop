@@ -87,45 +87,8 @@ jobs:
           UPDATE_SSH_USER: ${{ secrets.UPDATE_SSH_USER }}
           UPDATE_SSH_KEY: ${{ secrets.UPDATE_SSH_KEY }}
           UPDATE_REMOTE_DIR: ${{ secrets.UPDATE_REMOTE_DIR }}
+          UPDATE_REMOTE_PROXY: ${{ secrets.UPDATE_REMOTE_PROXY }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
         shell: bash
-        run: |
-          set -euo pipefail
-          if [ -z "${UPDATE_SSH_HOST:-}" ] || [ -z "${UPDATE_SSH_KEY:-}" ]; then
-            echo "UPDATE_SSH_HOST or UPDATE_SSH_KEY not configured, skipping cloud server sync."
-            exit 0
-          fi
-
-          PORT="${UPDATE_SSH_PORT:-22}"
-          USER="${UPDATE_SSH_USER:-ubuntu}"
-          REMOTE_DIR="${UPDATE_REMOTE_DIR:-/var/www/epoint-chat-desktop}"
-
-          mkdir -p "$HOME/.ssh"
-          printf '%s\n' "$UPDATE_SSH_KEY" | tr -d '\r' > "$HOME/.ssh/update_deploy_key"
-          chmod 600 "$HOME/.ssh/update_deploy_key"
-          ssh-keyscan -p "$PORT" "$UPDATE_SSH_HOST" >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
-
-          SSH_OPTS=(-i "$HOME/.ssh/update_deploy_key" -p "$PORT" -o StrictHostKeyChecking=accept-new -o BatchMode=yes)
-          SCP_OPTS=(-i "$HOME/.ssh/update_deploy_key" -P "$PORT" -o StrictHostKeyChecking=accept-new -o BatchMode=yes)
-
-          ssh "${SSH_OPTS[@]}" "${USER}@${UPDATE_SSH_HOST}" "mkdir -p '${REMOTE_DIR}'"
-
-          # 1. 先上传安装包与差分块文件
-          for f in dist/*.exe dist/*.exe.blockmap; do
-            [ -f "$f" ] || continue
-            scp "${SCP_OPTS[@]}" "$f" "${USER}@${UPDATE_SSH_HOST}:${REMOTE_DIR}/"
-          done
-
-          # 2. 最后通过临时文件原子替换 latest.yml，避免客户端读到半截文件
-          if [ -f dist/latest.yml ]; then
-            scp "${SCP_OPTS[@]}" dist/latest.yml "${USER}@${UPDATE_SSH_HOST}:${REMOTE_DIR}/latest.yml.tmp"
-            ssh "${SSH_OPTS[@]}" "${USER}@${UPDATE_SSH_HOST}" "mv -f '${REMOTE_DIR}/latest.yml.tmp' '${REMOTE_DIR}/latest.yml'"
-          fi
-
-          # 3. 仅保留最近 2 个版本的安装包与 blockmap，控制云服务器磁盘占用
-          ssh "${SSH_OPTS[@]}" "${USER}@${UPDATE_SSH_HOST}" "
-            set -e
-            cd '${REMOTE_DIR}'
-            ls -1t *.exe 2>/dev/null | tail -n +3 | while IFS= read -r old_exe; do
-              rm -f \"\$old_exe\" \"\${old_exe}.blockmap\"
-            done
-          "
+        run: bash scripts/sync-update-ssh.sh
