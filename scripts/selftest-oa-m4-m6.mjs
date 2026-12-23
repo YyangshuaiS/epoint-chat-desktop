@@ -585,6 +585,60 @@ try {
     assert.equal(store.get("SELECT is_read FROM oa_messages WHERE message_guid = 'risk-live-approval'").is_read, 1);
     assert.equal(store.get("SELECT followup_status FROM oa_verdicts WHERE message_guid = 'risk-live-approval'").followup_status, 'done');
 
+    // 分级高风险红线 1：task_confirm 遇到高风险流程类型（typeName 命中审批/报销/人事/发文）无条件硬拒绝
+    insertMessage(store, {
+      guid: 'risk-typename-approval',
+      title: '【任务接收确认】请处理流程',
+      content: '请确认接收。',
+      typeName: '审批待办',
+      sendTime: clock - 200e3
+    });
+    insertVerdict(store, { guid: 'risk-typename-approval', priority: 'P1', followupStatus: 'new' });
+    oa.writeSetting('oaVerdictMeta', JSON.stringify({ 'risk-typename-approval': { autoHandleCandidate: 'task_confirm' } }));
+    const blockedByType = await oa.runAutoHandle({ messageGuid: 'risk-typename-approval' });
+    assert.equal(blockedByType.processed, 1);
+    assert.equal(blockedByType.logs[0].status, 'rejected_high_risk', 'task_confirm 遇到高风险 typeName 必须硬拒绝');
+    assert.equal(store.get("SELECT is_read FROM oa_messages WHERE message_guid = 'risk-typename-approval'").is_read, 0);
+
+    // 分级高风险红线 2：非 task_confirm 插件遇到正文/标题含高风险词无条件硬拒绝且不执行
+    let customExecuted = false;
+    const customHandler = new OaAutoHandler({
+      store,
+      config,
+      logger,
+      now: () => clock,
+      plugins: [
+        {
+          id: 'custom_ack',
+          name: '测试自定义插件',
+          candidateKey: 'custom_ack',
+          expectedFingerprint: 'custom-fp',
+          match: () => true,
+          async executeDryRun() {
+            customExecuted = true;
+            return { ok: true, status: 'dry_run_matched', reason: 'should not run' };
+          },
+          async executeLive() {
+            customExecuted = true;
+            return { ok: true, status: 'live_success', reason: 'should not run' };
+          }
+        }
+      ]
+    });
+    insertMessage(store, {
+      guid: 'risk-custom-finance',
+      title: '付款申请确认',
+      content: '合同金额 10000 元，请付款。',
+      typeName: '系统提醒',
+      sendTime: clock - 100e3
+    });
+    insertVerdict(store, { guid: 'risk-custom-finance', priority: 'P1', followupStatus: 'new' });
+    oa.writeSetting('oaVerdictMeta', JSON.stringify({ 'risk-custom-finance': { autoHandleCandidate: 'custom_ack' } }));
+    const blockedCustom = await customHandler.run({ messageGuid: 'risk-custom-finance' });
+    assert.equal(blockedCustom.processed, 1);
+    assert.equal(blockedCustom.logs[0].status, 'rejected_high_risk', '非 task_confirm 插件遇到高风险文本必须硬拒绝');
+    assert.equal(customExecuted, false, '高风险消息绝不能进入插件执行');
+
     store.close();
   }
 

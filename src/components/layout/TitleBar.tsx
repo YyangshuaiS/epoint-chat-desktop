@@ -154,7 +154,7 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette?: () => void }) {
         <div className="w-px h-4 mx-0.5" style={{ backgroundColor: 'var(--border-subtle)' }} />
 
         <button
-          onClick={() => invoke('window.minimize')}
+          onClick={() => void invoke('window.minimize').catch(() => {})}
           className="w-7 h-7 rounded flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
           style={{ color: 'var(--text-secondary)' }}
           title="最小化"
@@ -162,7 +162,7 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette?: () => void }) {
           <Minus className="w-3.5 h-3.5" />
         </button>
         <button
-          onClick={() => invoke('window.toggleMaximize')}
+          onClick={() => void invoke('window.toggleMaximize').catch(() => {})}
           className="w-7 h-7 rounded flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer"
           style={{ color: 'var(--text-secondary)' }}
           title="最大化 / 还原"
@@ -170,7 +170,7 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette?: () => void }) {
           <Square className="w-3 h-3" />
         </button>
         <button
-          onClick={() => invoke('window.close')}
+          onClick={() => void invoke('window.close').catch(() => {})}
           className="w-7 h-7 rounded flex items-center justify-center hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] cursor-pointer"
           style={{ color: 'var(--text-secondary)' }}
           title="隐藏到系统托盘"

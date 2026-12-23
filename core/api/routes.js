@@ -54,7 +54,7 @@ export function createApi(deps) {
         queue: items ? items.queueStats() : { queued: 0, ready: 0, failed: 0 },
         counts: todo.counts(),
         scheduling: { running: Boolean(todo.running) },
-        paths: { dataDir: dataDir(), db: store.path }
+        paths: { dataDir: dataDir(config.dataDir), db: store.path }
       };
     },
 
@@ -75,7 +75,7 @@ export function createApi(deps) {
     },
 
     async exportMessages(args) {
-      return digest.export(args || {}, (args && args.format) || 'markdown', dataDir());
+      return digest.export(args || {}, (args && args.format) || 'markdown', dataDir(config.dataDir));
     },
 
     async summarizeConversations(args) {
@@ -99,7 +99,7 @@ export function createApi(deps) {
     },
 
     async exportReport(args) {
-      return report.export(String(args.reportId || ''), String(args.format || 'excel'), dataDir());
+      return report.export(String(args.reportId || ''), String(args.format || 'excel'), dataDir(config.dataDir));
     },
 
     /** 排查结论清单：某区间已得出结论的排查（面板"结论导出"数据源）。 */
@@ -115,7 +115,7 @@ export function createApi(deps) {
         from: String((args && args.from) || ''),
         to: String((args && args.to) || (args && args.from) || ''),
         format: String((args && args.format) || 'markdown')
-      }, dataDir());
+      }, dataDir(config.dataDir));
     },
 
     /** 扫描 = 消费未分析队列（不再重扫全部历史）。 */
@@ -389,12 +389,12 @@ export function createApi(deps) {
         const nextProvider = 'llmProvider' in normalizedPatch ? String(normalizedPatch.llmProvider || '').trim() : String(config.llmProvider || '').trim();
         const nextModel = 'llmModel' in normalizedPatch ? String(normalizedPatch.llmModel || '').trim() : String(config.llmModel || '').trim();
         if (nextProvider && !nextModel) {
-          return { ok: false, error: '选了模型提供方就必须选模型；两个都留空表示跟随 DSH 默认模型' };
+          throw new Error('选了模型提供方就必须选模型；两个都留空表示跟随 DSH 默认模型');
         }
       }
       const outcome = applyConfigPatch(config, normalizedPatch);
       if (outcome.errors.length) {
-        return { ok: false, error: outcome.errors.join('；'), errors: outcome.errors };
+        throw new Error(outcome.errors.join('；'));
       }
       const keys = Object.keys(outcome.applied);
       if (!keys.length) return { ok: true, applied: {}, restart: [], savedAt: Date.now() };
@@ -488,14 +488,29 @@ export function createApi(deps) {
         ? projects.find((entry) => entry.id === requested || entry.name === requested) || null
         : null;
       if (!project && args && args.todoId) {
-        const row = store.get('SELECT project_id, project_source FROM todos WHERE id = ?', String(args.todoId));
-        if (row && row.project_id) project = projects.find((entry) => entry.id === row.project_id) || null;
+        const row = store.get('SELECT conversation_id, project_id, project_source FROM todos WHERE id = ?', String(args.todoId));
+        if (row && row.conversation_id) {
+          const conversation = store.get('SELECT * FROM conversations WHERE id = ?', String(row.conversation_id));
+          const pinned = conversation && conversation.pinned_project_id ? String(conversation.pinned_project_id) : '';
+          if (pinned) {
+            project = projects.find((entry) => entry.id === pinned || entry.name === pinned) || null;
+          }
+        }
+        if (!project && row && row.project_id) {
+          project = projects.find((entry) => entry.id === row.project_id || entry.name === row.project_id) || null;
+        }
       }
       if (!project && args && args.conversationId) {
         const conversation = store.get('SELECT * FROM conversations WHERE id = ?', String(args.conversationId));
         if (conversation) {
-          const people = resolveProjectByPeople({ projects, conversation, message: null, store });
-          if (people) project = people.project;
+          const pinned = conversation.pinned_project_id ? String(conversation.pinned_project_id) : '';
+          if (pinned) {
+            project = projects.find((entry) => entry.id === pinned || entry.name === pinned) || null;
+          }
+          if (!project) {
+            const people = resolveProjectByPeople({ projects, conversation, message: null, store });
+            if (people) project = people.project;
+          }
         }
       }
       if (!project) project = projects[0] || null;

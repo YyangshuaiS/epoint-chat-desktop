@@ -4,6 +4,9 @@
  * 红线约束（硬编码，不可被配置绕过）：
  * - 审批/驳回、资金/报销/付款/预算/合同金额、人事/调薪/离职/聘用、正式发文/用印/盖章
  *   等高风险流程无条件拒绝自动办理，写入 oa_auto_logs（status: 'rejected_high_risk'）。
+ *   分级策略：非 task_confirm 插件对标题/正文/类型全文本强检；task_confirm 仅放行
+ *   开发任务标题中的业务功能词（如「支付接口优化」），但 typeName 命中高风险流程类型
+ *   时仍无条件硬拒绝，并依赖页面 DOM 指纹（#btnReceive 且无未知必填项）做终态保护。
  * - 总开关 oaAutoHandleEnabled 默认 false；dry-run oaAutoHandleDryRun 默认 true；
  *   即使未来关闭 dry-run，也受每日上限 oaAutoHandleDailyLimit 限制。
  * - 只处理带有 L1 规则打标 autoHandleCandidate 的未读消息，绝不信任 AI 输出。
@@ -470,7 +473,7 @@ export class OaAutoHandler {
    * 默认走 dry-run；总开关关闭时直接跳过；高风险无条件拒绝；每日上限到量后停止。
    */
   async run({ limit = 50, messageGuid = '', pageFingerprint = '', pageState = null, forceDryRun = false } = {}) {
-    const dryRun = !this.config || this.config.oaAutoHandleDryRun !== false;
+    const dryRun = Boolean(forceDryRun) || !this.config || this.config.oaAutoHandleDryRun !== false;
     if (!this.config || this.config.oaAutoHandleEnabled !== true) {
       return {
         skipped: true,
@@ -531,6 +534,32 @@ export class OaAutoHandler {
         matched = false;
       }
       if (!matched) continue;
+
+      // 2) 高风险流程硬编码红线校验（分级策略：不可被配置绕过）
+      // - 非 task_confirm 插件或显式声明 enforceFullHighRiskText 的插件：对标题/正文/类型全文本强检；
+      // - task_confirm 插件：允许开发任务标题中携带业务模块词（如支付/合同），但 typeName 命中
+      //   审批/资金/人事/发文等高风险流程类型时仍无条件硬拒绝。
+      const highRisk =
+        pluginId === 'task_confirm' && !plugin.enforceFullHighRiskText
+          ? matchHighRisk(msg.typeName)
+          : matchHighRisk(msg.title, msg.contentText, msg.typeName);
+      if (highRisk) {
+        logs.push(
+          this._writeLog({
+            messageGuid: msg.messageGuid,
+            pluginId,
+            mode: dryRun ? 'dry_run' : 'live',
+            status: 'rejected_high_risk',
+            reason: `命中高风险流程红线（${highRisk.label}），无条件拒绝自动办理`,
+            linkUrl: msg.linkUrl,
+            pageFingerprint: '',
+            createdAt: now
+          })
+        );
+        todayCount += 1;
+        processed += 1;
+        continue;
+      }
 
       // 3) 页面指纹校验：不符立即中止并降级为 P1 人工待办
       const expectedFp = String(plugin.expectedFingerprint || '');

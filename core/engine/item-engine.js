@@ -408,10 +408,12 @@ export class ItemEngine {
       responsibilityReason: entry.classified.reason,
       unresponded: entry.classified.unresponded,
       project: entry.project ? entry.project.name : '',
-      projectLocked: entry.projectSource === 'member',
-      projectDetail: entry.projectSource === 'member'
-        ? `${entry.project.id}（按人员 ${entry.projectMember || entry.projectDetail}）`
-        : entry.project ? `${entry.project.id}（${entry.projectDetail || 'text'}）` : '',
+      projectLocked: entry.projectSource === 'pinned' || entry.projectSource === 'member',
+      projectDetail: entry.projectSource === 'pinned' && entry.project
+        ? `${entry.project.id}（会话固定绑定）`
+        : entry.projectSource === 'member'
+          ? `${entry.project.id}（按人员 ${entry.projectMember || entry.projectDetail}）`
+          : entry.project ? `${entry.project.id}（${entry.projectDetail || 'text'}）` : '',
       candidates: entry.candidates.map((item) => ({
         id: item.id,
         title: item.title,
@@ -611,11 +613,15 @@ export class ItemEngine {
     const topicKey = `a:${message.uid}:${requestIndex}`;
     const id = randomUUID();
     const now = Date.now();
-    // 人员归属的项目是配置事实，模型不得覆盖；否则才用模型给的项目，再退回文本匹配
-    const lockedProjectId = entry.projectSource === 'member' && entry.project ? entry.project.id : '';
-    const projectId = lockedProjectId || String(result.project || (entry.project ? entry.project.id : '') || '');
-    const projectSource = lockedProjectId ? 'member' : String(result.project || '').trim() ? 'model' : entry.project ? 'text' : '';
-    const projectMember = lockedProjectId ? String(entry.projectMember || '') : '';
+    // 固定绑定/人员归属的项目是配置事实，模型不得覆盖；否则才用模型给的项目，再退回文本匹配
+    const isLocked = (entry.projectSource === 'pinned' || entry.projectSource === 'member') && entry.project;
+    const projectId = isLocked
+      ? entry.project.id
+      : normalizeProjectId(this.config.projects, result.project || (entry.project ? entry.project.id : '') || '');
+    const projectSource = isLocked
+      ? entry.projectSource
+      : String(result.project || '').trim() ? 'model' : entry.project ? 'text' : '';
+    const projectMember = isLocked && entry.projectSource === 'member' ? String(entry.projectMember || '') : '';
     const analysisStatus = options.degraded ? 'degraded' : 'idle';
     try {
       this.store.run(
@@ -692,16 +698,25 @@ export class ItemEngine {
       patch.expired_at = 0;
     }
     if (!Number(todo.needs_action_since)) patch.needs_action_since = Number(message.sentTime) || now;
-    // 人员归属是配置事实：可以把文本/模型判错的项目纠正过来；已经是按人员归属的不再覆盖
-    const lockedProject = entry.projectSource === 'member' && entry.project ? entry.project : null;
+    // 固定绑定/人员归属是配置事实：可以把文本/模型判错的项目纠正过来；已是 pinned 的绝不被覆盖
+    const todoSource = String(todo.project_source || '');
+    const lockedProject = (entry.projectSource === 'pinned' || entry.projectSource === 'member') && entry.project
+      ? entry.project
+      : null;
     if (lockedProject) {
-      if (todo.project_id !== lockedProject.id && String(todo.project_source || '') !== 'member') {
+      if (entry.projectSource === 'pinned') {
+        if (todoSource !== 'pinned') {
+          patch.project_id = lockedProject.id;
+          patch.project_source = 'pinned';
+          patch.project_member = '';
+        }
+      } else if (todoSource !== 'pinned' && todoSource !== 'member' && todo.project_id !== lockedProject.id) {
         patch.project_id = lockedProject.id;
         patch.project_source = 'member';
         patch.project_member = String(entry.projectMember || '');
       }
-    } else if (!todo.project_id && result.project) {
-      patch.project_id = String(result.project);
+    } else if (todoSource !== 'pinned' && !todo.project_id && result.project) {
+      patch.project_id = normalizeProjectId(this.config.projects, result.project);
       patch.project_source = 'model';
     }
     this.updateTodo(todo.id, patch);
@@ -896,7 +911,7 @@ export class ItemEngine {
         conversation,
         contextMessages,
         project: matchedProject,
-        projectLocked: String(row.project_source || '') === 'member' && Boolean(matchedProject)
+        projectLocked: (String(row.project_source || '') === 'pinned' || String(row.project_source || '') === 'member') && Boolean(matchedProject)
       });
     }
     if (!entries.length) return { upgraded: 0 };
@@ -1083,6 +1098,8 @@ export class ItemEngine {
     for (const row of rows) {
       const conversation = this.store.get('SELECT * FROM conversations WHERE id = ?', row.conversation_id);
       if (!conversation) continue;
+      // 会话固定绑定/已固定归属的事项绝不被人员配置回填覆盖
+      if (String(row.project_source || '') === 'pinned' || String(conversation.pinned_project_id || '').trim()) continue;
       scanned += 1;
       const people = resolveProjectByPeople({
         projects: this.config.projects,
@@ -1298,6 +1315,14 @@ function normalizePriority(value, fallback) {
   const text = String(value || '').toLowerCase();
   if (text === 'high' || text === 'normal' || text === 'low') return text;
   return fallback || 'normal';
+}
+
+/** 项目 ID 归一化：按 id 或 name 命中已配置项目则返回其 id，未命中保留原值以兼容存量数据。 */
+export function normalizeProjectId(projects, value) {
+  const v = String(value || '').trim();
+  if (!v) return '';
+  const matched = (projects || []).find((p) => p && (p.id === v || p.name === v));
+  return matched ? matched.id : v;
 }
 
 const CONTEXT_WINDOW_MS = 5 * 60 * 1000;

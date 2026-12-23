@@ -111,9 +111,18 @@ export function WorkbenchView() {
   const activePhase = selectedId ? investPhases[selectedId] : undefined;
 
   useEffect(() => {
-    if (!activeDebounce || !activeDebounce.fireAt) return;
-    setNowMs(Date.now());
-    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    const fireAt = activeDebounce?.fireAt || 0;
+    if (!fireAt) return;
+    const initialNow = Date.now();
+    setNowMs(initialNow);
+    if (initialNow >= fireAt) return;
+    const id = setInterval(() => {
+      const current = Date.now();
+      setNowMs(current);
+      if (current >= fireAt) {
+        clearInterval(id);
+      }
+    }, 1000);
     return () => clearInterval(id);
   }, [activeDebounce?.fireAt]);
 
@@ -174,14 +183,16 @@ export function WorkbenchView() {
     }
   };
 
-  const pickDuePreset = (daysOffset: number) => {
+  const pickDuePreset = async (daysOffset: number) => {
     if (!todo) return;
     const d = new Date();
     d.setDate(d.getDate() + daysOffset);
     d.setHours(18, 0, 0, 0);
-    setDueAt(todo.id, d.getTime());
-    setDueMenuOpen(false);
-    notify('success', `已设置截止时间：${fmtTime(d.getTime())}`);
+    const ok = await setDueAt(todo.id, d.getTime());
+    if (ok) {
+      setDueMenuOpen(false);
+      notify('success', `已设置截止时间：${fmtTime(d.getTime())}`);
+    }
   };
   const handleCodeSearch = async () => {
     if (!codePattern.trim()) return;
@@ -543,9 +554,9 @@ export function WorkbenchView() {
                       </button>
                       {todo.dueAt ? (
                         <button
-                          onClick={() => {
-                            setDueAt(todo.id, 0);
-                            setDueMenuOpen(false);
+                          onClick={async () => {
+                            const ok = await setDueAt(todo.id, 0);
+                            if (ok) setDueMenuOpen(false);
                           }}
                           className="w-full text-left px-2.5 py-1.5 rounded hover:bg-[var(--bg-hover)] text-[var(--danger)] cursor-pointer"
                         >
@@ -558,6 +569,7 @@ export function WorkbenchView() {
                 <button
                   onClick={async () => {
                     const res = await reviewSingleResolution(todo.id);
+                    if (!res) return;
                     notify('info', res?.resolved ? '已确认解决并移出队列' : res?.suspected ? '标记为疑似已解决' : '暂未发现解决确认信号');
                   }}
                   disabled={Boolean(busyOp)}

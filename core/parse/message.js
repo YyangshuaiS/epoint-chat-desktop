@@ -128,10 +128,15 @@ export function renderContent(messageType, content) {
  * 显示名匹配只能作为兜底，不能当唯一依据。
  */
 export function mentionedOf(raw, content) {
-  const sources = [content, raw, raw && raw.mentionInfo, raw && raw.mentioned];
-  for (const source of sources) {
-    if (!source || typeof source !== 'object') continue;
-    const info = source.mentionedInfo || source.mentionInfo || source;
+  const candidates = [
+    content && typeof content === 'object' ? content.mentionedInfo : null,
+    content && typeof content === 'object' ? content.mentionInfo : null,
+    content && typeof content === 'object' ? content.mentioned : null,
+    raw && typeof raw === 'object' ? raw.mentionedInfo : null,
+    raw && typeof raw === 'object' ? raw.mentionInfo : null,
+    raw && typeof raw === 'object' ? raw.mentioned : null
+  ];
+  for (const info of candidates) {
     if (!info || typeof info !== 'object') continue;
     const rawList = info.userIdList || info.userIds || info.userId || info.users || [];
     const list = (Array.isArray(rawList) ? rawList : [rawList])
@@ -166,7 +171,7 @@ export function normalizeMessage(raw, fallbackConv = {}) {
   if (!raw || typeof raw !== 'object') return null;
   const uid = str(pick(raw, 'messageUId', 'messageUid', 'uid'));
   if (!uid) return null;
-  const conversationType = Number(pick(raw, 'conversationType') ?? fallbackConv.conversationType ?? 1);
+  const conversationType = Number(pick(raw, 'conversationType') ?? fallbackConv.conversationType ?? 1) || 1;
   const targetId = str(pick(raw, 'targetId') ?? fallbackConv.targetId ?? '');
   const conversationId = conversationIdOf(conversationType, targetId);
   const messageType = str(pick(raw, 'messageType', 'type')) || 'Unknown';

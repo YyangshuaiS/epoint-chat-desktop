@@ -270,11 +270,15 @@ export function OaView() {
   };
 
   useEffect(() => {
-    if (!visibleMessages.length) return;
+    if (oa.loading) return;
+    if (!visibleMessages.length) {
+      if (selectedGuid) oa.selectMessage('');
+      return;
+    }
     if (!visibleMessages.some((m) => m.messageGuid === selectedGuid)) {
       oa.selectMessage(visibleMessages[0].messageGuid);
     }
-  }, [visibleMessages, selectedGuid]);
+  }, [visibleMessages, selectedGuid, oa.loading]);
 
   const selected = useMemo(
     () => messages.find((m) => m.messageGuid === selectedGuid) || null,

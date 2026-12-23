@@ -77,7 +77,7 @@ export function SettingsView() {
     }
   };
 
-  const loadAll = async () => {
+  const loadAll = async (): Promise<string> => {
     try {
       const [ks, st] = await Promise.all([
         invoke<any>('llm.getStatus'),
@@ -90,8 +90,10 @@ export function SettingsView() {
       setBindings(st?.memberBindings || []);
       setProjects(st?.projects || []);
       setSensitiveText((st?.sensitiveWords || []).join('\n'));
+      return String(st?.values?.clientDir || '');
     } catch (e) {
       notify('error', e instanceof Error ? e.message : String(e));
+      return '';
     }
   };
 
@@ -107,9 +109,17 @@ export function SettingsView() {
   };
 
   useEffect(() => {
-    loadAll();
-    loadPatch();
+    let active = true;
+    (async () => {
+      const savedClientDir = await loadAll();
+      if (active) {
+        await loadPatch(savedClientDir);
+      }
+    })();
     loadOaWidgetState();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const syncModelConfig = async () => {
@@ -1142,14 +1152,21 @@ export function SettingsView() {
             <span>未检测到 EpointMsg 安装目录（需包含 resources/app.asar），可点击右侧手动选择安装目录。</span>
             <button
               onClick={async () => {
-                const picked = await invoke<{ canceled: boolean; path: string }>('dialog.pickDirectory', {
-                  title: '选择 EpointMsg 客户端安装目录',
-                  defaultPath: values.clientDir || paths.clientDir || ''
-                });
-                if (picked.canceled || !picked.path) return;
-                setValues((v) => ({ ...v, clientDir: picked.path }));
-                await invoke<any>('updateConfig', { values: { clientDir: picked.path } });
-                await loadPatch(picked.path);
+                try {
+                  const picked = await invoke<{ canceled: boolean; path: string }>('dialog.pickDirectory', {
+                    title: '选择 EpointMsg 客户端安装目录',
+                    defaultPath: values.clientDir || paths.clientDir || ''
+                  });
+                  if (picked.canceled || !picked.path) return;
+                  setValues((v) => ({ ...v, clientDir: picked.path }));
+                  const res = await invoke<any>('updateConfig', { values: { clientDir: picked.path } });
+                  if (res?.ok === false) {
+                    throw new Error(res.error || '保存客户端目录失败');
+                  }
+                  await loadPatch(picked.path);
+                } catch (e) {
+                  notify('error', e instanceof Error ? e.message : String(e));
+                }
               }}
               className="flex items-center gap-1 px-2.5 h-7 rounded text-[12px] border hover:bg-[var(--bg-hover)] shrink-0 cursor-pointer"
               style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}

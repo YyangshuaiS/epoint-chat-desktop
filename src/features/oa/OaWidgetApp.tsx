@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -191,6 +191,15 @@ export function OaWidgetApp() {
   const [loadingGroup, setLoadingGroup] = useState(false);
   const [fetchingDetail, setFetchingDetail] = useState(false);
   const [now, setNow] = useState(Date.now());
+  const selectedGroupGuidRef = useRef('');
+  const groupReqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const oaReqSeqRef = useRef(0);
+  const todoReqSeqRef = useRef(0);
+
+  useEffect(() => {
+    selectedGroupGuidRef.current = selectedGroupGuid;
+  }, [selectedGroupGuid]);
 
   // 主题类同步到 html.dark
   useEffect(() => {
@@ -220,6 +229,7 @@ export function OaWidgetApp() {
   }, []);
 
   const loadOaMessages = async () => {
+    const seq = ++oaReqSeqRef.current;
     try {
       const [activeRes, filteredRes] = await Promise.all([
         invoke<{ items: OaMessage[]; total: number }>('oaListMessages', {
@@ -231,10 +241,12 @@ export function OaWidgetApp() {
           groupByTemplate: false
         })
       ]);
+      if (!mountedRef.current || seq !== oaReqSeqRef.current) return;
       setMessages((activeRes?.items || []).filter(isActiveOaMessage));
       setFiltered((filteredRes?.items || []).filter(isFilteredOaMessage));
       setError('');
     } catch (e) {
+      if (!mountedRef.current || seq !== oaReqSeqRef.current) return;
       setError(errorText(e));
     }
   };
@@ -244,6 +256,7 @@ export function OaWidgetApp() {
       const res = await invoke<{ items: OaAutoLog[]; total: number }>('oaListAutoLogs', {
         limit: 50
       });
+      if (!mountedRef.current) return;
       setAutoLogs(res?.items || []);
       setAutoTotal(Number(res?.total || 0));
     } catch {
@@ -252,14 +265,17 @@ export function OaWidgetApp() {
   };
 
   const loadTodos = async (reportError = false) => {
+    const seq = ++todoReqSeqRef.current;
     try {
       const res = await invoke<TodoItem[] | { items?: TodoItem[] }>('listTodos', {
         status: 'open',
         limit: 150
       });
+      if (!mountedRef.current || seq !== todoReqSeqRef.current) return;
       const list = Array.isArray(res) ? res : res?.items || [];
       setTodos(list);
     } catch (e) {
+      if (!mountedRef.current || seq !== todoReqSeqRef.current) return;
       if (reportError) {
         setError(errorText(e));
       }
@@ -269,6 +285,7 @@ export function OaWidgetApp() {
   const loadWidgetState = async () => {
     try {
       const state = await invoke<OaWidgetState>('oaWidget.getState');
+      if (!mountedRef.current) return;
       setWidgetState(state);
     } catch {
       /* 非浮窗环境忽略 */
@@ -280,13 +297,18 @@ export function OaWidgetApp() {
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     document.documentElement.style.background = 'transparent';
     document.body.style.background = 'transparent';
 
     setLoadingOa(true);
     setLoadingTodos(true);
-    refreshOa().finally(() => setLoadingOa(false));
-    loadTodos().finally(() => setLoadingTodos(false));
+    refreshOa().finally(() => {
+      if (mountedRef.current) setLoadingOa(false);
+    });
+    loadTodos().finally(() => {
+      if (mountedRef.current) setLoadingTodos(false);
+    });
 
     const unsub = subscribeEvents((event) => {
       if (event.type === 'oa:updated' || event.type === 'oa:remind' || event.type === 'oa:p0_alert') {
@@ -307,6 +329,7 @@ export function OaWidgetApp() {
 
     const timer = setInterval(() => setNow(Date.now()), 30000);
     return () => {
+      mountedRef.current = false;
       unsub();
       clearInterval(timer);
     };
@@ -390,16 +413,22 @@ export function OaWidgetApp() {
   };
 
   const openMailGroup = async (messageGuid: string) => {
+    const seq = ++groupReqSeqRef.current;
+    selectedGroupGuidRef.current = messageGuid;
     setSelectedGroupGuid(messageGuid);
     setLoadingGroup(true);
     try {
       const res = await invoke<OaMailGroupData>('oaGetMailGroup', { messageGuid });
+      if (seq !== groupReqSeqRef.current || selectedGroupGuidRef.current !== messageGuid) return;
       setGroupData(res || null);
       setError('');
     } catch (e) {
+      if (seq !== groupReqSeqRef.current) return;
       setError(errorText(e));
     } finally {
-      setLoadingGroup(false);
+      if (seq === groupReqSeqRef.current) {
+        setLoadingGroup(false);
+      }
     }
   };
 
@@ -417,7 +446,12 @@ export function OaWidgetApp() {
       } else {
         setError('');
       }
-      await Promise.all([refreshOa(), openMailGroup(messageGuid)]);
+      // 若用户已返回列表或切去其他邮件组，仅刷新列表，不再把界面强拉回旧详情
+      if (selectedGroupGuidRef.current === messageGuid) {
+        await Promise.all([refreshOa(), openMailGroup(messageGuid)]);
+      } else {
+        await refreshOa();
+      }
     } catch (e) {
       setError(errorText(e));
     } finally {

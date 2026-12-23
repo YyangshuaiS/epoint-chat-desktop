@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { TitleBar } from './components/layout/TitleBar';
 import { NavRail } from './components/layout/NavRail';
 import { CommandPalette } from './components/layout/CommandPalette';
@@ -17,6 +17,7 @@ export function App() {
   const { tab, setTab, toasts, dismissToast, refreshStatus, setSyncProgress, notify } = useAppStore();
   const { loadList, selectTodo, setInvestPhase, setDebounce } = useWorkbenchStore();
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const syncDoneTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -35,9 +36,16 @@ export function App() {
 
     const unsub = subscribeEvents((event) => {
       if (event.type === 'sync:progress') {
+        if (syncDoneTimerRef.current !== null) {
+          window.clearTimeout(syncDoneTimerRef.current);
+          syncDoneTimerRef.current = null;
+        }
         setSyncProgress(event.payload);
         if (event.payload?.phase === 'done') {
-          setTimeout(() => setSyncProgress(null), 1500);
+          syncDoneTimerRef.current = window.setTimeout(() => {
+            syncDoneTimerRef.current = null;
+            setSyncProgress(null);
+          }, 1500);
           refreshStatus();
           loadList();
         }
@@ -98,7 +106,13 @@ export function App() {
       }
     });
 
-    return unsub;
+    return () => {
+      if (syncDoneTimerRef.current !== null) {
+        window.clearTimeout(syncDoneTimerRef.current);
+        syncDoneTimerRef.current = null;
+      }
+      unsub();
+    };
   }, []);
 
   return (

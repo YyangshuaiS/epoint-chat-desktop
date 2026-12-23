@@ -15,10 +15,16 @@ interface Detection {
 }
 
 interface ProjectDraft {
+  /** 仅前端：稳定渲染 key，编辑 id 时不导致组件重建失焦。 */
+  _uid: string;
   id: string;
   name: string;
   aliases: string[];
   keywords: string[];
+  /** 仅前端受控输入文本，确保导入 JSON 覆盖后 DOM 立即同步。 */
+  aliasesText: string;
+  keywordsText: string;
+  writableModulesText: string;
   members?: unknown[];
   owner?: string;
   repoProject: string;
@@ -37,13 +43,19 @@ interface ProjectDraft {
 
 const inputStyle = { backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' } as const;
 const splitList = (text: string) => text.split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean);
+let uidSeed = 0;
+const nextUid = () => `proj-uid-${Date.now().toString(36)}-${++uidSeed}`;
 
 function newProject(): ProjectDraft {
   return {
+    _uid: nextUid(),
     id: `p${Date.now().toString(36)}`,
     name: '',
     aliases: [],
     keywords: [],
+    aliasesText: '',
+    keywordsText: '',
+    writableModulesText: '',
     repoProject: '',
     repoProvince: null,
     repoProduct: null,
@@ -55,11 +67,18 @@ function newProject(): ProjectDraft {
 }
 
 function normalizeLoaded(raw: any): ProjectDraft {
+  const aliases = Array.isArray(raw.aliases) ? raw.aliases : [];
+  const keywords = Array.isArray(raw.keywords) ? raw.keywords : [];
+  const writableModules = Array.isArray(raw.writableModules) ? raw.writableModules : [];
   return {
     ...raw,
-    aliases: raw.aliases || [],
-    keywords: raw.keywords || [],
-    writableModules: raw.writableModules || [],
+    _uid: raw._uid || nextUid(),
+    aliases,
+    keywords,
+    writableModules,
+    aliasesText: aliases.join('，'),
+    keywordsText: keywords.join('，'),
+    writableModulesText: writableModules.join('，'),
     repoProvince: raw.repoProvince || null,
     repoProduct: raw.repoProduct || null,
     agentCwdMode: raw.agentCwdMode === 'manual' ? 'manual' : 'auto',
@@ -148,11 +167,11 @@ export function ProjectsSection({ onSaved, refreshKey = 0 }: { onSaved?: () => v
         for (const item of incoming) {
           const at = next.findIndex((p) => p.id === item.id);
           if (at >= 0) {
-            // 若导入的 JSON 未提供非空 members，保留现有项目的人员归属
-            const merged = { ...next[at], ...item };
+            // 若导入的 JSON 未提供非空 members，保留现有项目的人员归属；保留原 _uid 避免抖动
+            const merged: ProjectDraft = { ...next[at], ...item, _uid: next[at]._uid };
             if (!item.importedMembers) {
               merged.members = next[at].members;
-              merged.importedMembers = next[at].importedMembers;
+              merged.importedMembers = Boolean(next[at].importedMembers);
             }
             next[at] = merged;
             updated += 1;
@@ -188,18 +207,23 @@ export function ProjectsSection({ onSaved, refreshKey = 0 }: { onSaved?: () => v
     }
     setSaving(true);
     try {
-      const projects = list.map(({ detection, importedMembers, members, ...rest }) => {
-        const payload: Record<string, unknown> = {
-          ...rest,
-          agentCwd: rest.agentCwdMode === 'manual' ? rest.agentCwd : ''
-        };
-        // 仅当通过 JSON 导入显式携带了非空 members 时才提交 members；
-        // 否则不传 members 字段，由后端自动保留该项目在「人员与项目归属」里已保存的成员。
-        if (importedMembers) {
-          payload.members = members || [];
+      const projects = list.map(
+        ({ _uid, aliasesText, keywordsText, writableModulesText, detection, importedMembers, members, ...rest }) => {
+          const payload: Record<string, unknown> = {
+            ...rest,
+            aliases: splitList(aliasesText),
+            keywords: splitList(keywordsText),
+            writableModules: splitList(writableModulesText),
+            agentCwd: rest.agentCwdMode === 'manual' ? rest.agentCwd : ''
+          };
+          // 仅当通过 JSON 导入显式携带了非空 members 时才提交 members；
+          // 否则不传 members 字段，由后端自动保留该项目在「人员与项目归属」里已保存的成员。
+          if (importedMembers) {
+            payload.members = members || [];
+          }
+          return payload;
         }
-        return payload;
-      });
+      );
       const res = await invoke<any>('updateConfig', { values: { projects } });
       if (res?.ok === false) {
         notify('error', res.error || '保存失败');
@@ -270,7 +294,7 @@ export function ProjectsSection({ onSaved, refreshKey = 0 }: { onSaved?: () => v
       {list.map((p, index) => {
         const effective = p.agentCwdMode === 'manual' ? p.agentCwd : p.detection?.path || p.repoProject;
         return (
-          <div key={`${p.id}-${index}`} className="p-3 rounded-lg border space-y-2.5" style={inputStyle}>
+          <div key={p._uid} className="p-3 rounded-lg border space-y-2.5" style={inputStyle}>
             <div className="flex items-center gap-2">
               <input
                 value={p.name}
@@ -295,8 +319,8 @@ export function ProjectsSection({ onSaved, refreshKey = 0 }: { onSaved?: () => v
               <label className="block text-[11px]" style={{ color: 'var(--text-muted)' }}>
                 别名（逗号分隔）
                 <input
-                  defaultValue={p.aliases.join('，')}
-                  onBlur={(e) => patch(index, { aliases: splitList(e.target.value) })}
+                  value={p.aliasesText}
+                  onChange={(e) => patch(index, { aliasesText: e.target.value, aliases: splitList(e.target.value) })}
                   className="mt-1 w-full h-8 px-2.5 rounded-md border text-[12px]"
                   style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
                 />
@@ -304,8 +328,8 @@ export function ProjectsSection({ onSaved, refreshKey = 0 }: { onSaved?: () => v
               <label className="block text-[11px]" style={{ color: 'var(--text-muted)' }}>
                 关键词（逗号分隔，如项目编号前缀）
                 <input
-                  defaultValue={p.keywords.join('，')}
-                  onBlur={(e) => patch(index, { keywords: splitList(e.target.value) })}
+                  value={p.keywordsText}
+                  onChange={(e) => patch(index, { keywordsText: e.target.value, keywords: splitList(e.target.value) })}
                   className="mt-1 w-full h-8 px-2.5 rounded-md border text-[12px]"
                   style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
                 />
@@ -418,8 +442,10 @@ export function ProjectsSection({ onSaved, refreshKey = 0 }: { onSaved?: () => v
                 <label className="block text-[11px] col-span-2" style={{ color: 'var(--text-muted)' }}>
                   可写模块（逗号分隔；留空表示全部只读）
                   <input
-                    defaultValue={p.writableModules.join('，')}
-                    onBlur={(e) => patch(index, { writableModules: splitList(e.target.value) })}
+                    value={p.writableModulesText}
+                    onChange={(e) =>
+                      patch(index, { writableModulesText: e.target.value, writableModules: splitList(e.target.value) })
+                    }
                     className="mt-1 w-full h-8 px-2.5 rounded-md border text-[12px]"
                     style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
                   />

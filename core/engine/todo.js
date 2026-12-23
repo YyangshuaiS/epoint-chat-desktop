@@ -124,8 +124,16 @@ export class TodoEngine {
       params.push(priority);
     }
     if (project && project !== 'all') {
-      where.push('project_id = ?');
-      params.push(project);
+      const matched = (this.config.projects || []).find(
+        (entry) => entry && (entry.id === project || entry.name === project)
+      );
+      if (matched) {
+        where.push('project_id IN (?, ?)');
+        params.push(matched.id, matched.name || matched.id);
+      } else {
+        where.push('project_id = ?');
+        params.push(project);
+      }
     }
     if (Number(conversationType) === 1 || Number(conversationType) === 3) {
       where.push('conversation_id IN (SELECT id FROM conversations WHERE conversation_type = ?)');

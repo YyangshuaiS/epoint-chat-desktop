@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { invoke } from '../lib/ipc';
 
+const toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
 export type NavTab = 'workbench' | 'messages' | 'oa' | 'reports' | 'audit' | 'settings';
 
 export interface ToastItem {
@@ -113,11 +115,30 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   notify: (tone, text) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    set((s) => ({ toasts: [...s.toasts.slice(-3), { id, tone, text }] }));
-    setTimeout(() => {
+    set((s) => {
+      const dropped = s.toasts.length >= 4 ? s.toasts.slice(0, s.toasts.length - 3) : [];
+      for (const old of dropped) {
+        const t = toastTimers.get(old.id);
+        if (t !== undefined) {
+          clearTimeout(t);
+          toastTimers.delete(old.id);
+        }
+      }
+      return { toasts: [...s.toasts.slice(-3), { id, tone, text }] };
+    });
+    const timer = setTimeout(() => {
+      toastTimers.delete(id);
       set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
     }, 4000);
+    toastTimers.set(id, timer);
   },
 
-  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }))
+  dismissToast: (id) => {
+    const t = toastTimers.get(id);
+    if (t !== undefined) {
+      clearTimeout(t);
+      toastTimers.delete(id);
+    }
+    set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+  }
 }));

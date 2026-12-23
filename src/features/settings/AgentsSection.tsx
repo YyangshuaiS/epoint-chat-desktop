@@ -130,7 +130,11 @@ export function AgentsSection() {
                 {agent.executable ? <span className="font-mono truncate max-w-[320px]" title={agent.executable}>{agent.executable}</span> : <span>未找到命令</span>}
                 {agent.configDir ? (
                   <button
-                    onClick={() => invoke('shell.showItemInFolder', { path: agent.configDir })}
+                    onClick={() => {
+                      void invoke('shell.showItemInFolder', { path: agent.configDir }).catch((e) =>
+                        notify('error', `打开目录失败：${e instanceof Error ? e.message : String(e)}`)
+                      );
+                    }}
                     className="flex items-center gap-1 hover:text-[var(--brand)] cursor-pointer"
                     title="在资源管理器中打开"
                   >

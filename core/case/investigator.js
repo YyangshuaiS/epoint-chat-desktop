@@ -193,7 +193,7 @@ export class Investigator {
         messages: row.todo_id ? this.caseRunner.todoMessages(row.todo_id) : (base.context.messages || [])
       };
       const item = { ...base, context };
-      const project = (this.config.projects || []).find((entry) => entry.id === row.project_id) || null;
+      const project = (this.config.projects || []).find((entry) => entry.id === row.project_id || entry.name === row.project_id) || null;
       const facts = this.caseRunner.extractFacts(item);
       const agentPlan = this.planAgent(project);
       let evidence = [];
@@ -822,10 +822,19 @@ export class Investigator {
     }
   }
 
-  /** 插件卸载时清理防抖定时器。 */
+  /** 插件卸载时清理防抖定时器，并中止所有运行中的排查子进程。 */
   dispose() {
     for (const timer of this.replyTimers.values()) clearTimeout(timer);
     this.replyTimers.clear();
+    for (const [caseId, controller] of this.aborts.entries()) {
+      this.cancelled.add(caseId);
+      try {
+        controller.abort();
+      } catch {
+        /* 忽略中止失败 */
+      }
+    }
+    this.aborts.clear();
   }
 }
 

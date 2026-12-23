@@ -99,6 +99,23 @@ check('参数不含提示词（走 stdin）', args.some((a) => a.includes('chat'
 threw = false;
 try { buildCommand('claude.cmd', ['--add-dir', 'D:/a"b']); } catch { threw = true; }
 check('拒绝含引号的参数', threw, true);
+if (process.platform === 'win32') {
+  const winBuilt = buildCommand('C:\\tools\\claude.cmd', ['--add-dir', 'D:\\repo\\sub\\', '--add-dir', 'E:\\']);
+  check('Windows .cmd 剥离普通目录尾随反斜杠', winBuilt.args[3].includes('"D:\\repo\\sub"'), true);
+  check('Windows .cmd 盘符根目录不产生转义引号', winBuilt.args[3].includes('"E:/"'), true);
+}
+{
+  const preAborted = new AbortController();
+  preAborted.abort();
+  const beforeCalls = calls().length;
+  let preErr = '';
+  try {
+    await runClaudeCode({ prompt: 'should not spawn', cwd: projectDir, claudePath: process.execPath, prefixArgs: [stub], signal: preAborted.signal });
+  } catch (e) {
+    preErr = e instanceof Error ? e.message : String(e);
+  }
+  check('提前取消的请求不启动子进程', [preErr.includes('取消'), calls().length === beforeCalls], [true, true]);
+}
 
 // ---- 解析 ----
 check('非 JSON 行忽略', parseStreamLine('hello'), null);

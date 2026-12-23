@@ -391,6 +391,9 @@ export class DeepSeekLlm {
       }
       return text;
     } catch (error) {
+      if (request.signal?.aborted) {
+        throw new Error('模型请求已取消');
+      }
       if (controller.signal.aborted) {
         throw new Error(`模型调用超时（${Math.round(timeoutMs / 1000)} 秒未完成）`);
       }
@@ -419,12 +422,20 @@ export class DeepSeekLlm {
 
     // 主模型未配置 Key 但备选已就绪，或主模型在短冷却期内 → 直接走备选模型
     if (fallbackReady && (!this.hasApiKey('primary') || this.primaryCooldownUntil > now)) {
-      const text = await this.completeOnTarget(
-        { ...request, model: undefined, baseUrl: undefined, apiKey: undefined },
-        'fallback'
-      );
-      this.activeRoute = 'fallback';
-      return text;
+      try {
+        const text = await this.completeOnTarget(
+          { ...request, model: undefined, baseUrl: undefined, apiKey: undefined },
+          'fallback'
+        );
+        this.activeRoute = 'fallback';
+        return text;
+      } catch (fallbackError) {
+        // 冷却期内备选也失败时解除主模型冷却，避免后续持续锁死在故障备选上
+        if (this.primaryCooldownUntil > 0 && !request.signal?.aborted) {
+          this.primaryCooldownUntil = 0;
+        }
+        throw fallbackError;
+      }
     }
 
     try {
@@ -458,6 +469,8 @@ export class DeepSeekLlm {
         this.activeRoute = 'fallback';
         return text;
       } catch (fallbackError) {
+        // 主备模型同时故障时立即重置冷却状态，避免后续 2 分钟持续跳过主模型直打已故障备选
+        this.primaryCooldownUntil = 0;
         const fallbackMsg = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
         throw new Error(`主模型失败（${primaryMsg}）；备选模型也失败（${fallbackMsg}）`);
       }

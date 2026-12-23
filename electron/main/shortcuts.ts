@@ -7,7 +7,7 @@ export function registerShortcuts(getWindow: () => BrowserWindow | null) {
   try {
     globalShortcut.register('Alt+Space', () => {
       const win = getWindow();
-      if (!win) return;
+      if (!win || win.isDestroyed()) return;
       if (win.isVisible() && win.isFocused()) {
         win.hide();
       } else {

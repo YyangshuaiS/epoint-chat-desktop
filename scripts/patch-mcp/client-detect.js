@@ -2,7 +2,7 @@
 /** 客户端定位与进程检测（patch-mcp 共用）。 */
 import { existsSync, statSync } from './raw-fs.js';
 import { dirname, join, normalize } from 'node:path';
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { connect } from 'node:net';
 
 const CANDIDATES = [
@@ -49,7 +49,7 @@ export function resolveClientRoot(candidate) {
  */
 export function probeWindowsClientDirs(mcpPort = Number(process.env.EPOINT_MCP_PORT) || 9527) {
   if (process.platform !== 'win32') return [];
-  const port = Number(mcpPort) || 9527;
+  const port = Math.max(1, Math.min(65535, Math.trunc(Number(mcpPort) || 9527)));
   const now = Date.now();
   if (probeCache.port === port && now - probeCache.at < PROBE_CACHE_MS) {
     return probeCache.dirs;
@@ -63,7 +63,7 @@ export function probeWindowsClientDirs(mcpPort = Number(process.env.EPOINT_MCP_P
     '$dirs | Where-Object { $_ } | Select-Object -Unique'
   ].join('; ');
   try {
-    const out = execSync(`powershell -NoProfile -Command "${script.replace(/"/g, '\\"')}"`, {
+    const out = execFileSync('powershell', ['-NoProfile', '-Command', script], {
       encoding: 'utf8',
       windowsHide: true,
       timeout: 5000,
@@ -114,25 +114,31 @@ export function isPortOpen(host = '127.0.0.1', port = Number(process.env.EPOINT_
   });
 }
 
-/** 用 PowerShell 找可执行路径在客户端目录下或监听 MCP 端口的进程。 */
+/** 用 PowerShell 找可执行路径在客户端目录下或监听 MCP 端口的进程（参数走环境变量避免命令注入）。 */
 function clientProcessIds(clientDir = '', mcpPort = Number(process.env.EPOINT_MCP_PORT) || 9527) {
-  const port = Number(mcpPort) || 9527;
-  const escapedDir = clientDir ? normalize(clientDir).replace(/'/g, "''") : '';
-  const pathFilter = escapedDir
-    ? `$_.Path -and ($_.Path.StartsWith('${escapedDir}', [System.StringComparison]::OrdinalIgnoreCase) -or $_.Path -like '*\\EpointMsg\\*')`
-    : "$_.Path -like '*\\EpointMsg\\*'";
+  const port = Math.max(1, Math.min(65535, Math.trunc(Number(mcpPort) || 9527)));
+  const normalizedDir = clientDir ? normalize(String(clientDir)) : '';
   const script = [
     '$ids = New-Object System.Collections.Generic.List[int]',
-    `try { Get-Process -ErrorAction SilentlyContinue | Where-Object { ${pathFilter} } | ForEach-Object { $ids.Add($_.Id) } } catch {}`,
+    '$dir = $env:EPOINT_CLIENT_DIR',
+    'try {',
+    '  Get-Process -ErrorAction SilentlyContinue | Where-Object {',
+    '    $_.Path -and (',
+    '      ($dir -and $_.Path.StartsWith($dir, [System.StringComparison]::OrdinalIgnoreCase)) -or',
+    "      $_.Path -like '*\\EpointMsg\\*'",
+    '    )',
+    '  } | ForEach-Object { $ids.Add($_.Id) }',
+    '} catch {}',
     `try { Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | ForEach-Object { if ($_.OwningProcess -gt 0) { $ids.Add([int]$_.OwningProcess) } } } catch {}`,
     '$ids | Select-Object -Unique'
   ].join('; ');
   try {
-    const out = execSync(`powershell -NoProfile -Command "${script}"`, {
+    const out = execFileSync('powershell', ['-NoProfile', '-Command', script], {
       encoding: 'utf8',
       windowsHide: true,
       timeout: 5000,
-      stdio: ['ignore', 'pipe', 'ignore']
+      stdio: ['ignore', 'pipe', 'ignore'],
+      env: { ...process.env, EPOINT_CLIENT_DIR: normalizedDir }
     });
     return out
       .split(/\r?\n/)
@@ -157,7 +163,7 @@ export async function stopClient(options = {}) {
   const pids = clientProcessIds(options.clientDir || '', port);
   for (const pid of pids) {
     try {
-      execSync(`taskkill /PID ${pid} /F /T`, { stdio: 'ignore', windowsHide: true });
+      execFileSync('taskkill', ['/PID', String(pid), '/F', '/T'], { stdio: 'ignore', windowsHide: true });
     } catch {
       /* 忽略：可能权限不足或已退出 */
     }

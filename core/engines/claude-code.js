@@ -58,13 +58,20 @@ function assertSafeArg(value, label) {
   if (/["%\r\n\0]/.test(String(value))) throw new Error(`${label} 含有不允许的字符（引号/百分号/换行）：${value}`);
 }
 
+function sanitizeWinCmdArg(value) {
+  const s = String(value);
+  // 盘符根目录如 D:\ 改为 D:/，普通路径剥离尾随反斜杠，避免在 cmd 双引号里形成 \" 转义引号
+  if (/^[a-zA-Z]:\\+$/.test(s)) return `${s.slice(0, 2)}/`;
+  return s.replace(/\\+$/, '');
+}
+
 /** 拼出实际 spawn 参数；Windows 的 .cmd/.bat 需经 cmd.exe，且所有参数在此校验。 */
 export function buildCommand(executable, args, prefixArgs = []) {
   const all = [...prefixArgs, ...args];
   for (const arg of all) assertSafeArg(arg, '启动参数');
   assertSafeArg(executable, 'claude 路径');
   if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(executable)) {
-    const quoted = [executable, ...all].map((arg) => `"${arg}"`).join(' ');
+    const quoted = [executable, ...all].map((arg) => `"${sanitizeWinCmdArg(arg)}"`).join(' ');
     return {
       command: process.env.ComSpec || 'cmd.exe',
       args: ['/d', '/s', '/c', `"${quoted}"`],
@@ -158,24 +165,61 @@ function killTree(child) {
   }
 }
 
-/** 并发闸门：同一时刻最多 limit 个 claude 进程。 */
+/** 并发闸门：同一时刻最多 limit 个 claude 进程（支持 signal 取消排队）。 */
 class Gate {
   constructor() {
     this.active = 0;
     this.waiters = [];
   }
 
-  async acquire(limit) {
+  async acquire(limit, signal) {
+    if (signal && signal.aborted) {
+      throw new Error('排查已被取消');
+    }
     while (this.active >= Math.max(1, limit)) {
-      await new Promise((resolve) => this.waiters.push(resolve));
+      await new Promise((resolve, reject) => {
+        const entry = {
+          aborted: false,
+          resolve: () => {
+            if (signal && entry.onAbort) signal.removeEventListener('abort', entry.onAbort);
+            resolve();
+          },
+          onAbort: null
+        };
+        if (signal) {
+          entry.onAbort = () => {
+            entry.aborted = true;
+            const idx = this.waiters.indexOf(entry);
+            if (idx >= 0) this.waiters.splice(idx, 1);
+            reject(new Error('排查已被取消'));
+          };
+          if (signal.aborted) return entry.onAbort();
+          signal.addEventListener('abort', entry.onAbort, { once: true });
+        }
+        this.waiters.push(entry);
+      });
+      if (signal && signal.aborted) {
+        if (this.active < Math.max(1, limit) && this.waiters.length > 0) this._wakeNext();
+        throw new Error('排查已被取消');
+      }
     }
     this.active += 1;
   }
 
+  /** 唤醒队首一个仍有效的等待者，避免被取消的 waiter 导致后续任务永久挂起。 */
+  _wakeNext() {
+    while (this.waiters.length > 0) {
+      const next = this.waiters.shift();
+      if (!next) return;
+      if (next.aborted) continue;
+      next.resolve();
+      return;
+    }
+  }
+
   release() {
     this.active = Math.max(0, this.active - 1);
-    const next = this.waiters.shift();
-    if (next) next();
+    this._wakeNext();
   }
 }
 const gate = new Gate();
@@ -203,13 +247,15 @@ export async function runClaudeCode(options) {
   } = options;
   if (!claudePath) throw new Error('未找到 claude 可执行文件');
   if (!cwd || !existsSync(cwd)) throw new Error(`启动目录不存在：${cwd || '（空）'}`);
+  if (signal && signal.aborted) throw new Error('排查已被取消');
 
   const args = buildArgs({ allowedTools, addDirs, sessionId, resume, model, maxBudgetUsd });
   const built = buildCommand(claudePath, args, prefixArgs);
   const usedSessionId = resume || args[args.indexOf('--session-id') + 1] || '';
 
-  await gate.acquire(concurrency);
+  await gate.acquire(concurrency, signal);
   try {
+    if (signal && signal.aborted) throw new Error('排查已被取消');
     return await new Promise((resolve, reject) => {
       const child = spawn(built.command, built.args, {
         cwd,

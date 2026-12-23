@@ -550,9 +550,19 @@ export class OaWidgetManager {
   /** 切换窗口模式：pin | dock | desktop。 */
   setMode(mode: string) {
     const next = normalizeWidgetMode(mode, this.mode) as OaWidgetMode;
-    const wasVisible = Boolean(this.win && !this.win.isDestroyed() && this.win.isVisible());
     this.mode = next;
     this.dockSuspended = false;
+
+    // 总开关关闭时仅持久化模式并推送状态，不创建隐藏窗口
+    if (this.runtime.config?.oaWidgetEnabled !== true) {
+      const stored = this.readStored();
+      this.writeStored({ ...stored, mode: this.mode, dockEdge: this.dockEdge });
+      this.stopDockWatch();
+      this.emitState();
+      return { ...this.getState(), ok: true };
+    }
+
+    const wasVisible = Boolean(this.win && !this.win.isDestroyed() && this.win.isVisible());
     const win = this.ensureWindow();
     this.applyMode(win);
 
