@@ -80,7 +80,7 @@ jobs:
           }
 
       - name: Sync Update Feed to Cloud Server (SSH)
-        if: startsWith(github.ref, 'refs/tags/v') && secrets.UPDATE_SSH_HOST != '' && secrets.UPDATE_SSH_KEY != ''
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           UPDATE_SSH_HOST: ${{ secrets.UPDATE_SSH_HOST }}
           UPDATE_SSH_PORT: ${{ secrets.UPDATE_SSH_PORT }}
@@ -90,12 +90,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [ -z "${UPDATE_SSH_HOST:-}" ] || [ -z "${UPDATE_SSH_KEY:-}" ]; then
+            echo "UPDATE_SSH_HOST or UPDATE_SSH_KEY not configured, skipping cloud server sync."
+            exit 0
+          fi
+
           PORT="${UPDATE_SSH_PORT:-22}"
           USER="${UPDATE_SSH_USER:-ubuntu}"
           REMOTE_DIR="${UPDATE_REMOTE_DIR:-/var/www/epoint-chat-desktop}"
 
           mkdir -p "$HOME/.ssh"
-          printf '%s\n' "$UPDATE_SSH_KEY" > "$HOME/.ssh/update_deploy_key"
+          printf '%s\n' "$UPDATE_SSH_KEY" | tr -d '\r' > "$HOME/.ssh/update_deploy_key"
           chmod 600 "$HOME/.ssh/update_deploy_key"
           ssh-keyscan -p "$PORT" "$UPDATE_SSH_HOST" >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
 
