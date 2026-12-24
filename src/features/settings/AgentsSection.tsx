@@ -54,10 +54,13 @@ export function AgentsSection() {
   const [loading, setLoading] = useState(false);
   const [preview, setPreview] = useState<{ path: string; content: string; truncated: boolean } | null>(null);
 
-  const load = async () => {
+  const load = async (force = false) => {
     setLoading(true);
     try {
-      const [scan, status] = await Promise.all([invoke<{ agents: AgentInfo[] }>('agents.scan'), invoke<ClaudeStatus>('agents.claudeStatus')]);
+      const [scan, status] = await Promise.all([
+        invoke<{ agents: AgentInfo[] }>('agents.scan'),
+        invoke<ClaudeStatus>('agents.claudeStatus', force ? { force: true } : {})
+      ]);
       setAgents(scan.agents || []);
       setClaude(status);
     } catch (e) {
@@ -92,7 +95,7 @@ export function AgentsSection() {
           </div>
         </div>
         <button
-          onClick={load}
+          onClick={() => load(true)}
           disabled={loading}
           className="flex items-center gap-1 px-2.5 h-7 rounded text-[12px] border hover:bg-[var(--bg-hover)] cursor-pointer whitespace-nowrap shrink-0"
           style={{ borderColor: 'var(--border-subtle)' }}

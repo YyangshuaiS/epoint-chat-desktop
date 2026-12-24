@@ -2,7 +2,7 @@
  * 运行日志脱敏、读取与一键诊断报告导出。
  * 所有输出在落盘与导出前均经过敏感信息脱敏（API Key / Bearer Token / mcpToken / v1 密文）。
  */
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import os from 'node:os';
 import { inspectPatch } from './patch-service.js';
@@ -27,14 +27,34 @@ export function sanitizeLogText(input: string): string {
 
 function readTailLines(filePath: string, maxLines: number, maxBytes = 512 * 1024): string {
   if (!filePath || !existsSync(filePath)) return '';
+  let fd: number | null = null;
   try {
     const stat = statSync(filePath);
-    const raw = readFileSync(filePath, 'utf8');
-    const sliced = stat.size > maxBytes ? raw.slice(-maxBytes) : raw;
-    const lines = sliced.split(/\r?\n/);
+    if (stat.size <= 0) return '';
+    const readLen = Math.min(stat.size, maxBytes);
+    const startOffset = Math.max(0, stat.size - readLen);
+    const buf = Buffer.allocUnsafe(readLen);
+    fd = openSync(filePath, 'r');
+    let offset = 0;
+    while (offset < readLen) {
+      const bytesRead = readSync(fd, buf, offset, readLen - offset, startOffset + offset);
+      if (bytesRead <= 0) break;
+      offset += bytesRead;
+    }
+    const raw = buf.subarray(0, offset).toString('utf8');
+    const lines = raw.split(/\r?\n/);
+    if (startOffset > 0 && lines.length > 1) lines.shift();
     return sanitizeLogText(lines.slice(-maxLines).join('\n'));
   } catch (error) {
     return `(读取失败: ${error instanceof Error ? error.message : String(error)})`;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+    }
   }
 }
 

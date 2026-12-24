@@ -196,6 +196,8 @@ export function OaWidgetApp() {
   const mountedRef = useRef(true);
   const oaReqSeqRef = useRef(0);
   const todoReqSeqRef = useRef(0);
+  const oaRefreshTimerRef = useRef<number | null>(null);
+  const todoRefreshTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     selectedGroupGuidRef.current = selectedGroupGuid;
@@ -310,9 +312,33 @@ export function OaWidgetApp() {
       if (mountedRef.current) setLoadingTodos(false);
     });
 
+    const scheduleRefreshOa = () => {
+      if (oaRefreshTimerRef.current !== null) {
+        window.clearTimeout(oaRefreshTimerRef.current);
+      }
+      oaRefreshTimerRef.current = window.setTimeout(() => {
+        oaRefreshTimerRef.current = null;
+        if (mountedRef.current) {
+          void refreshOa();
+        }
+      }, 350);
+    };
+
+    const scheduleLoadTodos = () => {
+      if (todoRefreshTimerRef.current !== null) {
+        window.clearTimeout(todoRefreshTimerRef.current);
+      }
+      todoRefreshTimerRef.current = window.setTimeout(() => {
+        todoRefreshTimerRef.current = null;
+        if (mountedRef.current) {
+          void loadTodos();
+        }
+      }, 350);
+    };
+
     const unsub = subscribeEvents((event) => {
       if (event.type === 'oa:updated' || event.type === 'oa:remind' || event.type === 'oa:p0_alert') {
-        refreshOa();
+        scheduleRefreshOa();
       } else if (event.type === 'oaWidget:state') {
         setWidgetState(event.payload as OaWidgetState);
       } else if (
@@ -323,13 +349,21 @@ export function OaWidgetApp() {
         event.type === 'invest:timeout' ||
         (event.type === 'sync:progress' && event.payload?.phase === 'done')
       ) {
-        loadTodos();
+        scheduleLoadTodos();
       }
     });
 
     const timer = setInterval(() => setNow(Date.now()), 30000);
     return () => {
       mountedRef.current = false;
+      if (oaRefreshTimerRef.current !== null) {
+        window.clearTimeout(oaRefreshTimerRef.current);
+        oaRefreshTimerRef.current = null;
+      }
+      if (todoRefreshTimerRef.current !== null) {
+        window.clearTimeout(todoRefreshTimerRef.current);
+        todoRefreshTimerRef.current = null;
+      }
       unsub();
       clearInterval(timer);
     };

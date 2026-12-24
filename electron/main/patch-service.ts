@@ -6,7 +6,7 @@ import { renameSync, unlinkSync, copyFileSync } from '../../scripts/patch-mcp/ra
 import { readAsar, writeAsar, readText, backupAsar, listBackups, exists } from '../../scripts/patch-mcp/asar.js';
 import { PATCHES, applyEdit } from '../../scripts/patch-mcp/patches.js';
 import {
-  detectClient,
+  detectClientAsync,
   inspectClientRunning,
   stopClient,
   startClient,
@@ -21,11 +21,11 @@ function normalizeEol(text: string) {
 }
 
 function getClient(configuredDir?: string, mcpPort?: number) {
-  return detectClient(configuredDir || process.env.EPOINT_MSG_DIR, { mcpPort });
+  return detectClientAsync(configuredDir || process.env.EPOINT_MSG_DIR, { mcpPort });
 }
 
 export async function inspectPatch(configuredDir?: string, mcpPort?: number, settingPath?: string) {
-  const client = getClient(configuredDir, mcpPort);
+  const client = await getClient(configuredDir, mcpPort);
   if (!client) {
     return {
       detected: false,
@@ -103,7 +103,7 @@ export async function applyPatch({
   dryRun?: boolean;
   force?: boolean;
 }) {
-  const client = getClient(configuredDir, mcpPort);
+  const client = await getClient(configuredDir, mcpPort);
   if (!client) throw new Error('未找到 EpointMsg 客户端安装目录（需要 resources/app.asar）');
 
   const running = await inspectClientRunning({ clientDir: client.dir, mcpPort });
@@ -228,7 +228,7 @@ export async function applyPatch({
 }
 
 export async function revertPatch(configuredDir?: string, mcpPort?: number) {
-  const client = getClient(configuredDir, mcpPort);
+  const client = await getClient(configuredDir, mcpPort);
   if (!client) throw new Error('未找到 EpointMsg 客户端安装目录');
 
   const running = await inspectClientRunning({ clientDir: client.dir, mcpPort });

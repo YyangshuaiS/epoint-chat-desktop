@@ -9,13 +9,21 @@
  *   - --allowedTools 只放行 Read/Grep/Glob 与用户在设置里白名单的 MCP/命令；
  *   - 提示词通过 stdin 传入，不进命令行，避免 Windows 引号/长度问题与注入。
  */
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { delimiter, join } from 'node:path';
 
 const WRITE_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'WebFetch', 'WebSearch'];
 const DEFAULT_ALLOWED = ['Read', 'Grep', 'Glob'];
+const PROBE_CLAUDE_CACHE_MS = 300_000;
+const claudeProbeCache = new Map();
+const claudeProbeInflight = new Map();
+
+export function clearClaudeProbeCache() {
+  claudeProbeCache.clear();
+  claudeProbeInflight.clear();
+}
 
 /** 在 PATH 中查找可执行文件（Windows 优先 .exe / .cmd）。 */
 export function findExecutable(name, env = process.env) {
@@ -37,7 +45,7 @@ export function resolveClaudePath(configured) {
   return findExecutable('claude');
 }
 
-/** 检测 claude 是否可用及版本。 */
+/** 检测 claude 是否可用及版本（同步，保留供 CLI 与旧调用点兼容）。 */
 export function probeClaude(configured) {
   const path = resolveClaudePath(configured);
   if (!path) return { available: false, path: '', version: '', error: '未找到 claude 可执行文件（可在设置里指定路径）' };
@@ -52,6 +60,126 @@ export function probeClaude(configured) {
   } catch (error) {
     return { available: false, path, version: '', error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+function killTreeAsync(child) {
+  if (!child || child.killed || !child.pid) return;
+  try {
+    if (process.platform === 'win32') {
+      execFile('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, timeout: 3000 }, (err) => {
+        if (err) {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            /* ignore */
+          }
+        }
+      });
+    } else {
+      child.kill('SIGTERM');
+    }
+  } catch {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/** 异步非阻塞检测 claude 是否可用及版本（带 5 分钟缓存、8 秒超时与单飞去重）。 */
+export async function probeClaudeAsync(configured, { force = false, timeoutMs = 8000 } = {}) {
+  const path = resolveClaudePath(configured);
+  if (!path) {
+    return { available: false, path: '', version: '', error: '未找到 claude 可执行文件（可在设置里指定路径）' };
+  }
+  if (!force) {
+    const cached = claudeProbeCache.get(path);
+    if (cached && Date.now() - cached.at < PROBE_CLAUDE_CACHE_MS) {
+      return cached.result;
+    }
+    const existing = claudeProbeInflight.get(path);
+    if (existing) return existing;
+  }
+
+  const runProbe = async () => {
+    let built;
+    try {
+      built = buildCommand(path, ['--version'], []);
+    } catch (error) {
+      return { available: false, path, version: '', error: error instanceof Error ? error.message : String(error) };
+    }
+    return new Promise((resolve) => {
+      let stdout = '';
+      let stderr = '';
+      let settled = false;
+      const done = (result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      };
+
+      let child;
+      try {
+        child = spawn(built.command, built.args, {
+          ...built.options,
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe']
+        });
+      } catch (error) {
+        return done({ available: false, path, version: '', error: error instanceof Error ? error.message : String(error) });
+      }
+
+      const limitMs = Math.max(500, Number(timeoutMs) || 8000);
+      const timer = setTimeout(() => {
+        killTreeAsync(child);
+        done({ available: false, path, version: '', error: `检测 claude --version 超时（${Math.round(limitMs / 1000)} 秒）` });
+      }, limitMs);
+      if (typeof timer.unref === 'function') timer.unref();
+
+      if (child.stdout) {
+        child.stdout.setEncoding('utf8');
+        child.stdout.on('data', (chunk) => {
+          if (stdout.length < 2000) stdout += chunk;
+        });
+      }
+      if (child.stderr) {
+        child.stderr.setEncoding('utf8');
+        child.stderr.on('data', (chunk) => {
+          if (stderr.length < 2000) stderr += chunk;
+        });
+      }
+      child.on('error', (error) => {
+        done({ available: false, path, version: '', error: error instanceof Error ? error.message : String(error) });
+      });
+      child.on('close', (code) => {
+        const version = String(stdout || '').trim().split(/\r?\n/)[0] || '';
+        if (code !== 0 && !version) {
+          return done({
+            available: false,
+            path,
+            version: '',
+            error: String(stderr || '无法运行 claude --version').slice(0, 200)
+          });
+        }
+        done({ available: true, path, version });
+      });
+    });
+  };
+
+  const promise = runProbe()
+    .then((result) => {
+      claudeProbeCache.set(path, { at: Date.now(), result });
+      return result;
+    })
+    .finally(() => {
+      if (claudeProbeInflight.get(path) === promise) {
+        claudeProbeInflight.delete(path);
+      }
+    });
+  claudeProbeInflight.set(path, promise);
+  return promise;
 }
 
 function assertSafeArg(value, label) {

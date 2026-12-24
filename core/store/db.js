@@ -200,6 +200,10 @@ const MIGRATIONS = [
   {
     version: 8,
     apply: migrateV8
+  },
+  {
+    version: 9,
+    apply: migrateV9
   }
 ];
 
@@ -694,6 +698,21 @@ function migrateV8(store) {
       );
       CREATE INDEX IF NOT EXISTS idx_oa_mail_detail_guid ON oa_mail_details(detail_guid);
       CREATE INDEX IF NOT EXISTS idx_oa_mail_detail_type ON oa_mail_details(mail_type, user_role);
+    `);
+  });
+}
+
+/**
+ * v9 —— 性能索引：消除高频查询与同步补全时的全表扫描。
+ */
+function migrateV9(store) {
+  store.transaction(() => {
+    store.exec(`
+      CREATE INDEX IF NOT EXISTS idx_msg_sender ON messages(sender_id);
+      CREATE INDEX IF NOT EXISTS idx_msg_conv_sender ON messages(conversation_id, sender_id);
+      CREATE INDEX IF NOT EXISTS idx_todo_conv_status ON todos(conversation_id, status);
+      CREATE INDEX IF NOT EXISTS idx_cases_todo_time ON cases(todo_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_msg_synced ON messages(synced_at);
     `);
   });
 }

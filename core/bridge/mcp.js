@@ -17,10 +17,20 @@ export class McpBridge {
   constructor(config, resolvePaths) {
     this.config = config;
     this.resolvePaths = resolvePaths;
-    this.getToken = createTokenProvider(() => {
-      const paths = this.resolvePaths();
-      return detectSettingPath(paths.settingPath, paths.clientDir);
-    });
+    this.getToken = createTokenProvider(
+      () => {
+        const paths = this.resolvePaths();
+        if (paths && typeof paths.then === 'function') {
+          return paths.then((resolved) =>
+            detectSettingPath(resolved && resolved.settingPath, resolved && resolved.clientDir)
+          );
+        }
+        return detectSettingPath(paths && paths.settingPath, paths && paths.clientDir);
+      },
+      {
+        keyOf: () => `${this.config.settingPath || ''}|${this.config.clientDir || ''}`
+      }
+    );
     this.nextId = 1;
     this.lastOkAt = 0;
     this.lastError = null;
@@ -34,7 +44,7 @@ export class McpBridge {
 
   /** 原始 JSON-RPC 调用。 */
   async rpc(method, params, timeout = DEFAULT_TIMEOUT) {
-    const token = this.getToken();
+    const token = await this.getToken();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);
     try {
@@ -49,6 +59,7 @@ export class McpBridge {
         signal: controller.signal
       });
       if (response.status === 401) {
+        if (typeof this.getToken.invalidate === 'function') this.getToken.invalidate();
         throw new Error('MCP 鉴权失败（401），请重新在客户端开启本机 MCP 服务以刷新令牌');
       }
       if (response.status === 403) {

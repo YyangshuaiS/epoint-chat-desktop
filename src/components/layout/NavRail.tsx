@@ -6,7 +6,9 @@ import {
   Settings,
   PanelLeftClose,
   PanelLeftOpen,
-  Inbox
+  Inbox,
+  ArrowUpCircle,
+  RefreshCw
 } from 'lucide-react';
 import { useAppStore, type NavTab } from '../../stores/appStore';
 import { useUpdaterStore } from '../../stores/updaterStore';
@@ -21,9 +23,10 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof CheckSquare }> 
 
 export function NavRail() {
   const { tab, setTab, status, navExpanded, toggleNavExpanded } = useAppStore();
-  const updaterInfo = useUpdaterStore((s) => s.info);
+  const { info: updaterInfo, busy: updaterBusy, checkForUpdates, openModal: openUpdateModal } = useUpdaterStore();
   const openCount = status?.counts?.open || 0;
   const apiKeyOk = Boolean(status?.apiKey?.configured);
+  const updateChecking = updaterBusy || updaterInfo?.status === 'checking';
   const updateHasAction =
     updaterInfo?.status === 'available' ||
     updaterInfo?.status === 'downloaded' ||
@@ -36,6 +39,33 @@ export function NavRail() {
         : updaterInfo?.status === 'available'
           ? '有更新'
           : '';
+  const updateTooltip = updateChecking
+    ? '正在检测更新…'
+    : updaterInfo?.status === 'downloaded'
+      ? updaterInfo.latestVersion
+        ? `新版本 v${updaterInfo.latestVersion} 已就绪，点击重启更新`
+        : '新版本已就绪，点击重启更新'
+      : updaterInfo?.status === 'downloading'
+        ? `正在下载新版本（${Math.round(updaterInfo.progress?.percent || 0)}%）`
+        : updaterInfo?.status === 'available'
+          ? updaterInfo.latestVersion
+            ? `发现新版本 v${updaterInfo.latestVersion}，点击查看`
+            : '发现新版本，点击查看'
+          : updaterInfo?.currentVersion
+            ? `检测更新（当前 v${updaterInfo.currentVersion}）`
+            : '检测更新';
+
+  const handleCheckUpdateClick = () => {
+    if (
+      updaterInfo?.status === 'available' ||
+      updaterInfo?.status === 'downloading' ||
+      updaterInfo?.status === 'downloaded'
+    ) {
+      openUpdateModal();
+    } else {
+      void checkForUpdates(true);
+    }
+  };
 
   return (
     <aside
@@ -110,17 +140,37 @@ export function NavRail() {
           ) : null}
         </div>
         <button
-          onClick={() => setTab('settings')}
-          title={navExpanded ? undefined : updateBadgeLabel ? `系统设置（${updateBadgeLabel}）` : '系统设置'}
-          className={`relative h-9 rounded-lg flex items-center ${navExpanded ? 'px-2.5 gap-2.5 justify-start' : 'justify-center'} transition-colors cursor-pointer`}
+          type="button"
+          onClick={handleCheckUpdateClick}
+          disabled={updateChecking}
+          title={updateTooltip}
+          aria-label={updateChecking ? '正在检测更新' : '检测更新'}
+          className={`relative h-9 rounded-lg flex items-center ${navExpanded ? 'px-2.5 gap-2.5 justify-start' : 'justify-center'} hover:bg-[var(--bg-hover)] disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer`}
           style={{
-            backgroundColor: tab === 'settings' ? 'var(--brand-soft)' : 'transparent',
-            color: tab === 'settings' ? 'var(--brand)' : 'var(--text-secondary)'
+            backgroundColor: updateHasAction
+              ? updaterInfo?.status === 'downloaded'
+                ? 'var(--success-soft)'
+                : 'var(--brand-soft)'
+              : 'transparent',
+            color:
+              updaterInfo?.status === 'downloaded'
+                ? 'var(--success)'
+                : updateHasAction
+                  ? 'var(--brand)'
+                  : 'var(--text-secondary)'
           }}
         >
-          <Settings className="w-[18px] h-[18px] shrink-0" />
-          {navExpanded ? <span className="text-[13px] font-medium truncate flex-1 text-left">系统设置</span> : null}
-          {updateHasAction ? (
+          {updateChecking ? (
+            <RefreshCw className="w-[18px] h-[18px] shrink-0 animate-spin" />
+          ) : (
+            <ArrowUpCircle className="w-[18px] h-[18px] shrink-0" />
+          )}
+          {navExpanded ? (
+            <span className="text-[13px] font-medium truncate flex-1 text-left">
+              {updateChecking ? '检测中…' : '检测更新'}
+            </span>
+          ) : null}
+          {!updateChecking && updateHasAction ? (
             navExpanded ? (
               <span
                 className="px-1.5 h-[18px] rounded-full text-[10px] font-semibold flex items-center justify-center text-white shrink-0"
@@ -139,6 +189,19 @@ export function NavRail() {
               />
             )
           ) : null}
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('settings')}
+          title={navExpanded ? undefined : '系统设置'}
+          className={`relative h-9 rounded-lg flex items-center ${navExpanded ? 'px-2.5 gap-2.5 justify-start' : 'justify-center'} transition-colors cursor-pointer`}
+          style={{
+            backgroundColor: tab === 'settings' ? 'var(--brand-soft)' : 'transparent',
+            color: tab === 'settings' ? 'var(--brand)' : 'var(--text-secondary)'
+          }}
+        >
+          <Settings className="w-[18px] h-[18px] shrink-0" />
+          {navExpanded ? <span className="text-[13px] font-medium truncate flex-1 text-left">系统设置</span> : null}
         </button>
       </div>
     </aside>

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Search, Sparkles, RefreshCw, Sun, Moon, CheckSquare, MessageSquare, FileSpreadsheet, ShieldCheck, Settings, PanelLeft, Inbox, Monitor } from 'lucide-react';
+import { Search, Sparkles, RefreshCw, Sun, Moon, CheckSquare, MessageSquare, FileSpreadsheet, ShieldCheck, Settings, PanelLeft, Inbox, Monitor, ArrowUpCircle } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 import { useWorkbenchStore } from '../../stores/workbenchStore';
+import { useUpdaterStore } from '../../stores/updaterStore';
 import { invoke } from '../../lib/ipc';
 
 interface PaletteAction {
@@ -96,6 +97,22 @@ export function CommandPalette({
         label: '展开 / 收起左侧菜单栏',
         icon: PanelLeft,
         run: () => toggleNavExpanded()
+      },
+      {
+        id: 'act-check-update',
+        group: '快捷操作',
+        label: '检查应用更新',
+        hint: 'Update',
+        icon: ArrowUpCircle,
+        run: () => {
+          const updater = useUpdaterStore.getState();
+          const status = updater.info?.status;
+          if (status === 'available' || status === 'downloading' || status === 'downloaded') {
+            updater.openModal();
+          } else {
+            void updater.checkForUpdates(true);
+          }
+        }
       },
       { id: 'nav-wb', group: '页面跳转', label: '前往排查工作台', icon: CheckSquare, run: () => setTab('workbench') },
       { id: 'nav-msg', group: '页面跳转', label: '前往消息整理', icon: MessageSquare, run: () => setTab('messages') },

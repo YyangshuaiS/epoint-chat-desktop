@@ -30,7 +30,7 @@ export type OaWidgetMode = 'pin' | 'dock' | 'desktop';
 
 const SETTINGS_KEY = 'oaWidgetBounds';
 /** 贴边自动隐藏：光标轮询间隔 / 边缘悬停展开延迟 / 移出自动收起延迟 / 初始宽限期 / 拖拽保护时长（ms）。 */
-const DOCK_POLL_INTERVAL_MS = 80;
+const DOCK_POLL_INTERVAL_MS = 120;
 const DOCK_EXPAND_DELAY_MS = 100;
 const DOCK_COLLAPSE_DELAY_MS = 450;
 const DOCK_GRACE_MS = 1500;
@@ -69,6 +69,8 @@ export class OaWidgetManager {
   private destroying = false;
   private ready = false;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private cachedScreenInfo: { displays: Display[]; primaryWorkArea?: Rectangle } | null = null;
+  private screenChangeListener: (() => void) | null = null;
   private lastBounds: { x: number; y: number; width: number; height: number } = {
     x: 0,
     y: 0,
@@ -131,13 +133,45 @@ export class OaWidgetManager {
     }
   }
 
+  private attachScreenListeners() {
+    if (this.screenChangeListener) return;
+    const onChanged = () => {
+      this.cachedScreenInfo = null;
+    };
+    try {
+      screen.on('display-added', onChanged);
+      screen.on('display-removed', onChanged);
+      screen.on('display-metrics-changed', onChanged);
+      this.screenChangeListener = onChanged;
+    } catch {
+      this.screenChangeListener = null;
+    }
+  }
+
+  private detachScreenListeners() {
+    if (!this.screenChangeListener) return;
+    try {
+      screen.removeListener('display-added', this.screenChangeListener);
+      screen.removeListener('display-removed', this.screenChangeListener);
+      screen.removeListener('display-metrics-changed', this.screenChangeListener);
+    } catch {
+      /* ignore */
+    }
+    this.screenChangeListener = null;
+    this.cachedScreenInfo = null;
+  }
+
   private screenInfo(): { displays: Display[]; primaryWorkArea?: Rectangle } {
+    this.attachScreenListeners();
+    if (this.cachedScreenInfo) return this.cachedScreenInfo;
     try {
       const primary = screen.getPrimaryDisplay();
-      return {
+      const info = {
         displays: screen.getAllDisplays(),
         primaryWorkArea: primary ? primary.workArea : undefined
       };
+      this.cachedScreenInfo = info;
+      return info;
     } catch {
       return { displays: [] };
     }
@@ -600,6 +634,7 @@ export class OaWidgetManager {
   /** 主进程退出 / 关闭总开关时同步销毁浮窗（先落盘 bounds）。 */
   destroy() {
     this.stopDockWatch();
+    this.detachScreenListeners();
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;

@@ -6,9 +6,9 @@
  */
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { detectClientDir, dataDir, dbPath as resolveDbPath, detectSettingPath } from '../paths.js';
+import { detectClientDirFast, detectClientDirAsync, dataDir, dbPath as resolveDbPath, detectSettingPath } from '../paths.js';
 import { CONFIG_FIELDS, configSnapshot, applyConfigPatch } from '../config.js';
-import { searchCode } from '../case/code-search.js';
+import { searchCodeAsync } from '../case/code-search.js';
 import { layeredRoots } from '../case/runner.js';
 import { resolveProjectByPeople, memberListOf } from '../engine/project-people.js';
 
@@ -290,7 +290,9 @@ export function createApi(deps) {
 
     /** 设置页：可编辑配置项（白名单）+ 只读诊断。 */
     async getSettings() {
-      const client = detectClientDir(config.clientDir, { mcpPort: config.mcpPort });
+      const client =
+        detectClientDirFast(config.clientDir, { mcpPort: config.mcpPort }) ||
+        (await detectClientDirAsync(config.clientDir, { mcpPort: config.mcpPort }));
       return {
         fields: CONFIG_FIELDS.map((field) => ({
           key: field.key,
@@ -532,7 +534,7 @@ export function createApi(deps) {
       const roots = layeredRoots(project);
       if (!roots.length) throw new Error('项目「' + project.name + '」没有配置代码路径');
       const limit = Math.min(Math.max(Number((args && args.limit) || 20), 1), 80);
-      const result = searchCode(roots, { pattern, limit });
+      const result = await searchCodeAsync(roots, { pattern, limit });
       return {
         project: { id: project.id, name: project.name },
         roots,
@@ -865,11 +867,16 @@ function publicProjects(config) {
   }));
 }
 
-/** 补丁状态检测：看客户端 mcp-tools.js 里是否已包含 send_message。 */
+/** 补丁状态检测：仅走快速静态/缓存检测，绝不同步阻塞主线程；冷缓存时后台异步预热一次。 */
 export function createPatchStatus(config) {
+  let warmedUp = false;
   return async function patchStatus() {
-    const client = detectClientDir(config.clientDir, { mcpPort: config.mcpPort });
+    const client = detectClientDirFast(config.clientDir, { mcpPort: config.mcpPort });
     if (!client) {
+      if (!warmedUp) {
+        warmedUp = true;
+        detectClientDirAsync(config.clientDir, { mcpPort: config.mcpPort }).catch(() => {});
+      }
       return { applied: false, detected: false, message: '未找到 EpointMsg 客户端安装目录' };
     }
     const backups = listBackups(client.dir);

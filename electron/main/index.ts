@@ -4,7 +4,7 @@
 import { app, BrowserWindow, dialog, shell } from 'electron';
 import { join } from 'node:path';
 import { createDesktopRuntime, type DesktopRuntime } from './bootstrap.js';
-import { registerIpc } from './ipc.js';
+import { registerIpc, getLastIpcOp } from './ipc.js';
 import { setupTray, destroyTray, resolveAppIconPath, setTrayState, setTrayUpdateLabel, type TrayState } from './tray.js';
 import { setupNotifier } from './notifier.js';
 import { registerShortcuts, unregisterShortcuts } from './shortcuts.js';
@@ -19,6 +19,7 @@ let cleanupIpc: (() => void) | null = null;
 let cleanupNotifier: (() => void) | null = null;
 let cleanupTrayEvents: (() => void) | null = null;
 let trayBridgeTimer: ReturnType<typeof setInterval> | null = null;
+let eventLoopLagTimer: ReturnType<typeof setInterval> | null = null;
 let isQuitting = false;
 
 function cleanupBeforeQuit() {
@@ -44,6 +45,10 @@ function cleanupBeforeQuit() {
   if (trayBridgeTimer) {
     clearInterval(trayBridgeTimer);
     trayBridgeTimer = null;
+  }
+  if (eventLoopLagTimer) {
+    clearInterval(eventLoopLagTimer);
+    eventLoopLagTimer = null;
   }
   if (cleanupTrayEvents) {
     cleanupTrayEvents();
@@ -98,6 +103,20 @@ function createWindow() {
     }
   });
 
+  mainWindow.on('unresponsive', () => {
+    runtime?.logger?.warn(`[main] 主窗口无响应（最近 IPC：${getLastIpcOp()}）`);
+  });
+
+  mainWindow.on('responsive', () => {
+    runtime?.logger?.info('[main] 主窗口已恢复响应');
+  });
+
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    runtime?.logger?.error(
+      `[main] 渲染进程异常退出（reason=${details?.reason || 'unknown'}, exitCode=${details?.exitCode ?? 'unknown'}）`
+    );
+  });
+
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -128,6 +147,17 @@ if (gotLock) {
   app.whenReady()
     .then(async () => {
   runtime = await createDesktopRuntime();
+  // 主进程事件循环阻塞监控：每 1s 采样，超过 1500ms 滞后记入 desktop.log
+  let lastLagTickAt = Date.now();
+  eventLoopLagTimer = setInterval(() => {
+    const now = Date.now();
+    const lagMs = now - lastLagTickAt - 1000;
+    lastLagTickAt = now;
+    if (lagMs > 1500) {
+      runtime?.logger?.warn(`[perf] 主进程事件循环阻塞 ${lagMs}ms（最近 IPC：${getLastIpcOp()}）`);
+    }
+  }, 1000);
+  if (typeof eventLoopLagTimer.unref === 'function') eventLoopLagTimer.unref();
   createWindow();
   oaWidget = new OaWidgetManager({ runtime });
   let bridgeOnline: boolean | null = null;

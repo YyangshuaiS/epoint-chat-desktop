@@ -157,7 +157,51 @@ export class TodoEngine {
         [row.title, row.summary, row.ask, row.project_id].join(' ').toLowerCase().includes(needle)
       );
     }
-    return rows.map((row) => this.decorate(row));
+    if (!rows.length) return [];
+
+    // 批量预加载关联数据，消除 N+1 SQLite 查询（4N → 3 次批量查询）
+    const convIds = [...new Set(rows.map((row) => row.conversation_id).filter(Boolean))];
+    const todoIds = rows.map((row) => row.id);
+    const convMap = new Map();
+    if (convIds.length) {
+      const ph = convIds.map(() => '?').join(',');
+      for (const conv of this.store.all(
+        `SELECT id, title, conversation_type, target_id, notification_status FROM conversations WHERE id IN (${ph})`,
+        ...convIds
+      )) {
+        convMap.set(conv.id, conv);
+      }
+    }
+    const investMap = new Map();
+    if (todoIds.length) {
+      const ph = todoIds.map(() => '?').join(',');
+      for (const c of this.store.all(
+        `SELECT todo_id, invest_status, round FROM cases WHERE todo_id IN (${ph}) ORDER BY created_at DESC`,
+        ...todoIds
+      )) {
+        if (!investMap.has(c.todo_id)) investMap.set(c.todo_id, c);
+      }
+    }
+    const msgCountMap = new Map();
+    if (todoIds.length) {
+      const ph = todoIds.map(() => '?').join(',');
+      for (const m of this.store.all(
+        `SELECT todo_id,
+                SUM(CASE WHEN relation <> 'context' THEN 1 ELSE 0 END) AS messageCount,
+                SUM(CASE WHEN relation IN ('supplement','reply') THEN 1 ELSE 0 END) AS supplement
+         FROM todo_messages
+         WHERE todo_id IN (${ph})
+         GROUP BY todo_id`,
+        ...todoIds
+      )) {
+        msgCountMap.set(m.todo_id, {
+          messageCount: Number(m.messageCount || 0),
+          supplement: Number(m.supplement || 0)
+        });
+      }
+    }
+    const prefetched = { convMap, investMap, msgCountMap, now };
+    return rows.map((row) => this.decorate(row, prefetched));
   }
 
   /** 队列计数：面板页签上的数字。 */
@@ -183,29 +227,41 @@ export class TodoEngine {
     };
   }
 
-  decorate(row) {
-    const conversation = this.store.get(
-      'SELECT title, conversation_type, target_id, notification_status FROM conversations WHERE id = ?',
-      row.conversation_id
-    );
-    const invest = this.store.get(
-      'SELECT invest_status, round FROM cases WHERE todo_id = ? ORDER BY created_at DESC LIMIT 1',
-      row.id
-    );
-    const now = Date.now();
+  decorate(row, prefetched = null) {
+    const conversation = prefetched
+      ? prefetched.convMap.get(row.conversation_id) || null
+      : this.store.get(
+          'SELECT title, conversation_type, target_id, notification_status FROM conversations WHERE id = ?',
+          row.conversation_id
+        );
+    const invest = prefetched
+      ? prefetched.investMap.get(row.id) || null
+      : this.store.get(
+          'SELECT invest_status, round FROM cases WHERE todo_id = ? ORDER BY created_at DESC LIMIT 1',
+          row.id
+        );
+    const now = prefetched && prefetched.now ? prefetched.now : Date.now();
     // 只算真正与事项相关的消息；迁移来的旧卡把整段会话上下文都记成了 context
-    const messageCount = Number(
-      (this.store.get(
-        "SELECT COUNT(*) AS n FROM todo_messages WHERE todo_id = ? AND relation <> 'context'",
-        row.id
-      ) || {}).n || 0
-    );
-    const supplement = Number(
-      (this.store.get(
-        "SELECT COUNT(*) AS n FROM todo_messages WHERE todo_id = ? AND relation IN ('supplement','reply')",
-        row.id
-      ) || {}).n || 0
-    );
+    let messageCount;
+    let supplement;
+    if (prefetched) {
+      const stats = prefetched.msgCountMap.get(row.id);
+      messageCount = stats ? stats.messageCount : 0;
+      supplement = stats ? stats.supplement : 0;
+    } else {
+      messageCount = Number(
+        (this.store.get(
+          "SELECT COUNT(*) AS n FROM todo_messages WHERE todo_id = ? AND relation <> 'context'",
+          row.id
+        ) || {}).n || 0
+      );
+      supplement = Number(
+        (this.store.get(
+          "SELECT COUNT(*) AS n FROM todo_messages WHERE todo_id = ? AND relation IN ('supplement','reply')",
+          row.id
+        ) || {}).n || 0
+      );
+    }
     const needsActionSince = Number(row.needs_action_since || 0);
     const rawProject = String(row.project_id || '');
     const matchedProject = rawProject
@@ -250,6 +306,7 @@ export class TodoEngine {
       version: Number(row.version || 1),
       messageCount,
       sourceCount: messageCount,
+      supplementCount: supplement,
       hasUpdate: supplement > 0,
       investStatus: invest ? String(invest.invest_status || 'idle') : 'idle',
       investRound,

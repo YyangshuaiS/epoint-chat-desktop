@@ -9,9 +9,10 @@
  * - 向 IPC 广播实时事件
  */
 import { appendFileSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { appendFile, rename, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { resolveConfig, applyConfigPatch } from '../../core/config.js';
-import { dbPath, detectClientDir, detectSettingPath, dataDir } from '../../core/paths.js';
+import { dbPath, detectClientDirAsync, detectClientDirFast, detectSettingPath, dataDir } from '../../core/paths.js';
 import { openStore } from '../../core/store/db.js';
 import { McpBridge } from '../../core/bridge/mcp.js';
 import { Syncer } from '../../core/sync/syncer.js';
@@ -40,9 +41,75 @@ export interface Logger {
   error(...args: unknown[]): void;
 }
 
-function createLogger(dir: string): { logger: Logger; logFile: string } {
+const LOG_ROTATE_BYTES = 5 * 1024 * 1024;
+const LOG_MAX_QUEUE = 2000;
+
+function createLogger(dir: string): { logger: Logger; logFile: string; flushSync: () => void } {
   const prefix = '[epoint-chat-desktop]';
   const logFile = join(dir || dataDir(), 'desktop.log');
+  const queue: string[] = [];
+  let flushing = false;
+  let flushPromise: Promise<void> = Promise.resolve();
+
+  const drainAsync = async () => {
+    try {
+      while (queue.length > 0) {
+        const batch = queue.splice(0, 200).join('');
+        try {
+          const info = await stat(logFile);
+          if (info.size > LOG_ROTATE_BYTES) {
+            const rotated = `${logFile}.1`;
+            try {
+              await rm(rotated, { force: true });
+            } catch {
+              /* ignore */
+            }
+            await rename(logFile, rotated);
+          }
+        } catch {
+          /* 日志文件尚不存在或轮转失败时继续追加 */
+        }
+        try {
+          await appendFile(logFile, batch, 'utf8');
+        } catch {
+          /* 日志落盘失败不影响主流程 */
+        }
+      }
+    } finally {
+      flushing = false;
+      if (queue.length > 0) scheduleFlush();
+    }
+  };
+
+  const scheduleFlush = () => {
+    if (flushing || queue.length === 0) return;
+    flushing = true;
+    flushPromise = flushPromise.then(drainAsync, drainAsync);
+  };
+
+  const flushSync = () => {
+    if (queue.length === 0) return;
+    const batch = queue.splice(0, queue.length).join('');
+    try {
+      try {
+        if (statSync(logFile).size > LOG_ROTATE_BYTES) {
+          const rotated = `${logFile}.1`;
+          try {
+            rmSync(rotated, { force: true });
+          } catch {
+            /* ignore */
+          }
+          renameSync(logFile, rotated);
+        }
+      } catch {
+        /* ignore */
+      }
+      appendFileSync(logFile, batch, 'utf8');
+    } catch {
+      /* 日志落盘失败不影响退出 */
+    }
+  };
+
   const write = (level: 'info' | 'warn' | 'error', args: unknown[]) => {
     const rawText = args
       .map((arg) => {
@@ -58,31 +125,19 @@ function createLogger(dir: string): { logger: Logger; logFile: string } {
       })
       .join(' ');
     const text = sanitizeLogText(rawText);
-    const line = `${new Date().toISOString()} [${level}] ${text}`;
+    const line = `${new Date().toISOString()} [${level}] ${text}\n`;
     const method = level === 'error' ? 'error' : level === 'warn' ? 'warn' : 'log';
     console[method](prefix, text);
-    try {
-      try {
-        // 超过 5MB 时单份轮转，防止日志无限膨胀
-        if (statSync(logFile).size > 5 * 1024 * 1024) {
-          const rotated = `${logFile}.1`;
-          try {
-            rmSync(rotated, { force: true });
-          } catch {
-            /* ignore */
-          }
-          renameSync(logFile, rotated);
-        }
-      } catch {
-        /* 日志文件尚不存在或轮转失败时继续追加 */
-      }
-      appendFileSync(logFile, `${line}\n`, 'utf8');
-    } catch {
-      /* 日志落盘失败不影响主流程 */
+    if (queue.length >= LOG_MAX_QUEUE) {
+      queue.shift();
     }
+    queue.push(line);
+    scheduleFlush();
   };
+
   return {
     logFile,
+    flushSync,
     logger: {
       info: (...args) => write('info', args),
       warn: (...args) => write('warn', args),
@@ -117,7 +172,7 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
   const config = resolveConfig({}) as Record<string, unknown>;
   const rootDir = dataDir(String(config.dataDir || ''));
   mkdirSync(rootDir, { recursive: true });
-  const { logger, logFile } = createLogger(rootDir);
+  const { logger, logFile, flushSync } = createLogger(rootDir);
   logger.info(`桌面版开始初始化（数据目录 ${rootDir}）`);
 
   const listeners = new Set<(event: PanelEvent) => void>();
@@ -179,11 +234,30 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
     }
   }
 
-  const resolvePaths = () => {
-    const client = detectClientDir(String(config.clientDir || ''), { mcpPort: Number(config.mcpPort) || 9527 });
+  const resolvePaths = async () => {
+    const configuredSetting = String(config.settingPath || '');
+    const configuredClient = String(config.clientDir || '');
+    const mcpPort = Number(config.mcpPort) || 9527;
+    // 优先直接探测 %APPDATA%\EpointMsg\setting_rong.json，无需触发客户端目录探测
+    const directSetting = detectSettingPath(configuredSetting, null);
+    if (directSetting) {
+      const fastClient = detectClientDirFast(configuredClient, { mcpPort });
+      return {
+        clientDir: fastClient ? fastClient.dir : null,
+        settingPath: directSetting
+      };
+    }
+    const fastClient = detectClientDirFast(configuredClient, { mcpPort });
+    if (fastClient) {
+      const fastSetting = detectSettingPath(configuredSetting, fastClient.dir);
+      if (fastSetting) {
+        return { clientDir: fastClient.dir, settingPath: fastSetting };
+      }
+    }
+    const client = await detectClientDirAsync(configuredClient, { mcpPort });
     return {
       clientDir: client ? client.dir : null,
-      settingPath: detectSettingPath(String(config.settingPath || ''), client ? client.dir : null)
+      settingPath: detectSettingPath(configuredSetting, client ? client.dir : null)
     };
   };
 
@@ -514,6 +588,7 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
       /* ignore */
     }
     logger.info('桌面版后台服务已安全关闭');
+    flushSync();
   };
 
   return {

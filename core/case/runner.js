@@ -8,7 +8,7 @@
  *   - 办理是动作不是页面：analyzeTodo 直接在当前事项上生成或复用 Case 与草稿。
  */
 import { randomUUID } from 'node:crypto';
-import { readClaudeSections, searchCode } from './code-search.js';
+import { readClaudeSections, searchCode, searchCodeAsync } from './code-search.js';
 import { matchProject, writableModulesOf } from '../config.js';
 import { claudeMdPathOf } from '../agents/project-cwd.js';
 import { resolveProjectByPeople } from '../engine/project-people.js';
@@ -208,7 +208,7 @@ export class CaseRunner {
     const facts = this.extractFacts(item);
     const claudeMdPath = project ? claudeMdPathOf(project) : '';
     const claudeSections = claudeMdPath ? readClaudeSections(claudeMdPath) : { exists: false, sections: [] };
-    const { evidence, missing } = this.collectEvidence(item, project, facts);
+    const { evidence, missing } = await this.collectEvidenceAsync(item, project, facts);
 
     const card = buildSessionCard({ item, project, facts, claudeSections, projectBasis: projectBasisText(item.context) });
     let structured = null;
@@ -313,6 +313,50 @@ export class CaseRunner {
       collect(keyword, Math.max(6, Math.ceil(limit / Math.max(keywords.length, 1))));
     }
     if (!evidence.length) collect(String(facts.rawText || '').replace(/\s+/g, ' ').slice(0, 40), 30);
+    if (!evidence.length) {
+      const rawText = String(facts.rawText || '');
+      const hasLocation = Boolean((facts.urls || []).length || (facts.menus || []).length);
+      const mentionsError = /报错|异常|错误|失败|500|堆栈|闪退/.test(rawText);
+      const hasError = Boolean((facts.errors || []).length);
+      const needs = [];
+      if (!hasLocation) needs.push('具体页面地址或菜单路径');
+      if (mentionsError && !hasError) needs.push('完整报错原文');
+      if (needs.length) missing.push('代码检索没有命中，需要补充' + needs.join('和'));
+    }
+    if (!project) {
+      missing.push('未识别所属项目：可到设置「项目管理」里添加项目并配置 members（人员）或关键词；也可以人工确认所属项目');
+    }
+    return { evidence, missing };
+  }
+
+  /** 非阻塞异步检索代码证据（供 analyze 等异步路径使用）。 */
+  async collectEvidenceAsync(item, project, facts) {
+    const evidence = [];
+    const missing = [];
+    const roots = project ? layeredRoots(project) : [];
+    const limit = Number(this.config.codeSearchLimit) || 60;
+    const seen = new Set();
+    const collect = async (pattern, perPattern) => {
+      if (!roots.length || !pattern) return;
+      let result;
+      try {
+        result = await searchCodeAsync(roots, { pattern, limit: perPattern });
+      } catch {
+        return;
+      }
+      for (const hit of result.hits || []) {
+        const key = `${hit.file}:${hit.line}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        evidence.push(hit);
+      }
+    };
+    const keywords = (facts.keywords || []).slice(0, 5);
+    for (const keyword of keywords) {
+      if (evidence.length >= limit) break;
+      await collect(keyword, Math.max(6, Math.ceil(limit / Math.max(keywords.length, 1))));
+    }
+    if (!evidence.length) await collect(String(facts.rawText || '').replace(/\s+/g, ' ').slice(0, 40), 30);
     if (!evidence.length) {
       const rawText = String(facts.rawText || '');
       const hasLocation = Boolean((facts.urls || []).length || (facts.menus || []).length);

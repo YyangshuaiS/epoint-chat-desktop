@@ -198,7 +198,11 @@ export class Investigator {
       const agentPlan = this.planAgent(project);
       let evidence = [];
       let missing = [];
-      if (!agentPlan.use) ({ evidence, missing } = this.caseRunner.collectEvidence(item, project, facts));
+      if (!agentPlan.use) {
+        ({ evidence, missing } = this.caseRunner.collectEvidenceAsync
+          ? await this.caseRunner.collectEvidenceAsync(item, project, facts)
+          : this.caseRunner.collectEvidence(item, project, facts));
+      }
       const turns = this.turnsOf(caseId);
       const asked = turns.filter((turn) => turn.verdict === 'need_info' && turn.followupText).map((turn) => turn.followupText);
       const claudeMdPath = project ? claudeMdPathOf(project) : '';
@@ -247,7 +251,9 @@ export class Investigator {
             if (this.emit) {
               this.emit('invest.phase', { todoId: row.todo_id, caseId, round, phase: 'code_search', detail: `Claude Code 不可用（${why.slice(0, 60)}），降级为内置检索…` });
             }
-            ({ evidence, missing } = this.caseRunner.collectEvidence(item, project, facts));
+            ({ evidence, missing } = this.caseRunner.collectEvidenceAsync
+              ? await this.caseRunner.collectEvidenceAsync(item, project, facts)
+              : this.caseRunner.collectEvidence(item, project, facts));
             verdict = await runQuick();
           }
         } else {

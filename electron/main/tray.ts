@@ -9,7 +9,7 @@
  * - 右键菜单顶部提供禁用态状态摘要行，便于读屏与快速确认连接态
  */
 import { app, BrowserWindow, Menu, nativeImage, nativeTheme, Tray, type NativeImage } from 'electron';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { TRAY_FALLBACK_PNG_BASE64 } from './tray-fallbacks.js';
@@ -31,6 +31,7 @@ let onQuitHandler: (() => void) | null = null;
 let onCheckUpdateHandler: (() => void) | null = null;
 let getWindowHandler: (() => BrowserWindow | null) | null = null;
 let themeListener: (() => void) | null = null;
+let themeQuerySeq = 0;
 const iconCache = new Map<string, NativeImage>();
 
 /**
@@ -57,14 +58,21 @@ export function resolveAppIconPath(): string | undefined {
   return undefined;
 }
 
+function fallbackTrayTheme(): TrayTheme {
+  return nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+}
+
 /**
- * 探测 Windows 系统任务栏主题（SystemUsesLightTheme: 0=深色，1=浅色）。
+ * 异步探测 Windows 系统任务栏主题（SystemUsesLightTheme: 0=深色，1=浅色）。
  * 非 Windows 或读取失败时回退至 Electron nativeTheme.shouldUseDarkColors。
  */
-function detectTaskbarTheme(): TrayTheme {
-  if (process.platform === 'win32') {
+function detectTaskbarThemeAsync(): Promise<TrayTheme> {
+  if (process.platform !== 'win32') {
+    return Promise.resolve(fallbackTrayTheme());
+  }
+  return new Promise((resolve) => {
     try {
-      const output = execFileSync(
+      execFile(
         'reg',
         [
           'query',
@@ -72,15 +80,19 @@ function detectTaskbarTheme(): TrayTheme {
           '/v',
           'SystemUsesLightTheme'
         ],
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 1500 }
+        { encoding: 'utf8', windowsHide: true, timeout: 1500 },
+        (error, stdout) => {
+          if (!error && stdout) {
+            if (/0x1\b/i.test(stdout)) return resolve('light');
+            if (/0x0\b/i.test(stdout)) return resolve('dark');
+          }
+          resolve(fallbackTrayTheme());
+        }
       );
-      if (/0x1\b/i.test(output)) return 'light';
-      if (/0x0\b/i.test(output)) return 'dark';
     } catch {
-      /* 忽略注册表读取异常，回退 nativeTheme */
+      resolve(fallbackTrayTheme());
     }
-  }
-  return nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+  });
 }
 
 function loadTrayIcon(theme: TrayTheme, state: TrayState): NativeImage {
@@ -152,7 +164,7 @@ export function setTrayUpdateLabel(label: string) {
 
 export function setTrayState(state: TrayState, tooltip?: string, statusLabel?: string) {
   if (!tray || tray.isDestroyed()) return;
-  const theme = currentTheme || detectTaskbarTheme();
+  const theme = currentTheme || fallbackTrayTheme();
   currentTheme = theme;
 
   const nextTooltip = tooltip || DEFAULT_TOOLTIP;
@@ -175,10 +187,17 @@ export function setTrayState(state: TrayState, tooltip?: string, statusLabel?: s
 
 export function refreshTrayTheme() {
   if (!tray || tray.isDestroyed()) return;
-  const nextTheme = detectTaskbarTheme();
-  if (nextTheme === currentTheme) return;
-  currentTheme = nextTheme;
-  tray.setImage(loadTrayIcon(nextTheme, currentState));
+  const seq = ++themeQuerySeq;
+  detectTaskbarThemeAsync()
+    .then((nextTheme) => {
+      if (!tray || tray.isDestroyed() || seq !== themeQuerySeq) return;
+      if (nextTheme === currentTheme) return;
+      currentTheme = nextTheme;
+      tray.setImage(loadTrayIcon(nextTheme, currentState));
+    })
+    .catch(() => {
+      /* 忽略异步探测异常 */
+    });
 }
 
 export function setupTray({
@@ -198,7 +217,7 @@ export function setupTray({
   onCheckUpdateHandler = onCheckUpdate || null;
   onQuitHandler = onQuit;
   currentState = 'connecting';
-  currentTheme = detectTaskbarTheme();
+  currentTheme = fallbackTrayTheme();
   currentTooltip = DEFAULT_TOOLTIP;
   currentStatusLabel = DEFAULT_STATUS_LABEL;
   currentUpdateMenuLabel = '';
@@ -206,6 +225,8 @@ export function setupTray({
   tray = new Tray(loadTrayIcon(currentTheme, currentState));
   tray.setToolTip(currentTooltip);
   rebuildContextMenu();
+  // 异步校正 Windows 任务栏真实主题，不阻塞应用启动
+  refreshTrayTheme();
 
   const showWindow = () => {
     const win = getWindow();

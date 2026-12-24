@@ -22,9 +22,11 @@ const workDir = mkdtempSync(join(tmpdir(), 'epcp-oa-m1-'));
 const dbFile = join(workDir, 'panel.db');
 
 try {
-  // 1. DB v8 迁移
+  // 1. DB >= v8 迁移
   const store = await openStore(dbFile);
-  assert.equal(SCHEMA_VERSION, 8, 'SCHEMA_VERSION 应升级为 8');
+  assert.ok(SCHEMA_VERSION >= 8, `SCHEMA_VERSION 应 >= 8，实际 ${SCHEMA_VERSION}`);
+  const verRow = store.get('PRAGMA user_version');
+  assert.equal(Number(verRow && verRow.user_version), SCHEMA_VERSION, 'user_version 应与 SCHEMA_VERSION 一致');
   const tables = new Set(
     store.all("SELECT name FROM sqlite_master WHERE type = 'table'").map((r) => r.name)
   );

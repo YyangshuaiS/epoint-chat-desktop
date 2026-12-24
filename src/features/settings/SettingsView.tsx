@@ -1,10 +1,104 @@
-import { useEffect, useState } from 'react';
-import { KeyRound, FolderOpen, CheckCircle2, Trash2, Plus, Save, Play, RefreshCw, Wrench, RotateCcw, Bell, AlertTriangle, Monitor, Download, ExternalLink, Sparkles, ShieldCheck, FileText } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  KeyRound,
+  FolderOpen,
+  CheckCircle2,
+  Trash2,
+  Plus,
+  Save,
+  Play,
+  RefreshCw,
+  Wrench,
+  RotateCcw,
+  Bell,
+  AlertTriangle,
+  Monitor,
+  Download,
+  ExternalLink,
+  Sparkles,
+  ShieldCheck,
+  FileText,
+  SlidersHorizontal,
+  FolderKanban,
+  Bot,
+  Users,
+  ShieldAlert
+} from 'lucide-react';
 import { invoke } from '../../lib/ipc';
-import { useAppStore } from '../../stores/appStore';
+import { useAppStore, type SettingsSection } from '../../stores/appStore';
 import { useUpdaterStore } from '../../stores/updaterStore';
 import { ProjectsSection } from './ProjectsSection';
 import { AgentsSection } from './AgentsSection';
+
+interface SettingsNavItem {
+  id: SettingsSection;
+  label: string;
+  description: string;
+  icon: typeof KeyRound;
+}
+
+export const SETTINGS_SECTIONS: SettingsNavItem[] = [
+  {
+    id: 'model',
+    label: '模型与 API 配置',
+    description: 'DeepSeek 主模型与备选模型自动故障转移配置',
+    icon: KeyRound
+  },
+  {
+    id: 'oa',
+    label: 'OA 归纳与浮窗',
+    description: 'OA 桌面待办小工具总开关、轮询、邮件深度解析、勿扰时段与安全自动办理',
+    icon: Bell
+  },
+  {
+    id: 'params',
+    label: '路径与排查参数',
+    description: '客户端目录、数据目录、IDE、MCP、同步/分析间隔与 Claude Code 参数',
+    icon: SlidersHorizontal
+  },
+  {
+    id: 'patch',
+    label: '客户端发送补丁',
+    description: 'EpointMsg app.asar 补丁检测、演练校验、一键打补丁/升级与回滚',
+    icon: Wrench
+  },
+  {
+    id: 'projects',
+    label: '项目管理',
+    description: '项目仓库目录、Agent 启动目录、别名关键词与 JSON 导入',
+    icon: FolderKanban
+  },
+  {
+    id: 'agents',
+    label: 'Agent 环境检测',
+    description: '自动检测本机 Agent 与 Claude Code 环境配置（只读）',
+    icon: Bot
+  },
+  {
+    id: 'bindings',
+    label: '人员与项目归属',
+    description: '维护成员姓名/别名与项目归属映射，自动回填关联事项',
+    icon: Users
+  },
+  {
+    id: 'sensitive',
+    label: '自动发送敏感词',
+    description: '自动发送消息前的本地敏感词拦截规则，命中即转人工处理',
+    icon: ShieldAlert
+  },
+  {
+    id: 'diagnostics',
+    label: '运行日志与诊断',
+    description: '查看最近运行日志、打开日志目录与一键导出脱敏诊断日志包',
+    icon: FileText
+  },
+  {
+    id: 'update',
+    label: '应用版本与在线更新',
+    description: '查看当前应用版本、在线检测更新、自动检测开关与自定义更新源',
+    icon: Sparkles
+  }
+];
 
 interface FieldSpec {
   key: string;
@@ -45,7 +139,7 @@ interface LlmStatusInfo extends KeyStatusInfo {
 }
 
 export function SettingsView() {
-  const { notify, refreshStatus } = useAppStore();
+  const { notify, refreshStatus, settingsSection, setSettingsSection } = useAppStore();
   const {
     info: updaterInfo,
     busy: updaterBusy,
@@ -68,6 +162,8 @@ export function SettingsView() {
   const [patchInfo, setPatchInfo] = useState<any>(null);
   const [patchError, setPatchError] = useState('');
   const [patchBusy, setPatchBusy] = useState('');
+  const [patchLoading, setPatchLoading] = useState(false);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [fields, setFields] = useState<FieldSpec[]>([]);
   const [values, setValues] = useState<Record<string, any>>({});
   const [paths, setPaths] = useState<Record<string, string>>({});
@@ -81,6 +177,9 @@ export function SettingsView() {
   const [logInfo, setLogInfo] = useState<{ logFile: string; exists: boolean; size: number; mtime: number; tail: string } | null>(null);
   const [logExpanded, setLogExpanded] = useState(false);
   const [logBusy, setLogBusy] = useState('');
+  const patchLoadedRef = useRef(false);
+  const lastInspectedClientDirRef = useRef<string | null>(null);
+  const logLoadedRef = useRef(false);
 
   const loadLogInfo = async (lines = 150) => {
     try {
@@ -143,22 +242,28 @@ export function SettingsView() {
   };
 
   const loadPatch = async (clientDirOverride?: string) => {
+    const targetDir = clientDirOverride !== undefined ? clientDirOverride : values.clientDir;
+    const normalizedDir = String(targetDir || '');
+    patchLoadedRef.current = true;
+    lastInspectedClientDirRef.current = normalizedDir;
+    setPatchLoading(true);
     try {
       setPatchError('');
-      const targetDir = clientDirOverride !== undefined ? clientDirOverride : values.clientDir;
-      const info = await invoke<any>('patch.inspect', targetDir ? { clientDir: targetDir } : {});
+      const info = await invoke<any>('patch.inspect', normalizedDir ? { clientDir: normalizedDir } : {});
       setPatchInfo(info);
     } catch (e) {
       setPatchError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPatchLoading(false);
     }
   };
 
   useEffect(() => {
     let active = true;
     (async () => {
-      const savedClientDir = await loadAll();
+      await loadAll();
       if (active) {
-        await loadPatch(savedClientDir);
+        setSettingsLoaded(true);
       }
     })();
     loadOaWidgetState();
@@ -167,6 +272,19 @@ export function SettingsView() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (settingsSection !== 'patch' || !settingsLoaded) return;
+    const currentClientDir = String(values.clientDir || '');
+    if (patchLoadedRef.current && lastInspectedClientDirRef.current === currentClientDir) return;
+    void loadPatch(currentClientDir);
+  }, [settingsSection, settingsLoaded, values.clientDir]);
+
+  useEffect(() => {
+    if (settingsSection !== 'diagnostics' || logLoadedRef.current) return;
+    logLoadedRef.current = true;
+    void loadLogInfo(150);
+  }, [settingsSection]);
 
   const syncModelConfig = async () => {
     const modelPatch = {
@@ -363,7 +481,14 @@ export function SettingsView() {
       } else {
         notify('success', res?.restart?.length ? `已保存（${res.restart.join('、')} 需重启应用生效）` : '运行配置已热生效');
         await refreshStatus();
-        await loadPatch(scalarValues.clientDir || '');
+        if (settingsSection === 'patch') {
+          await loadPatch(scalarValues.clientDir || '');
+        } else if (
+          lastInspectedClientDirRef.current !== null &&
+          lastInspectedClientDirRef.current !== String(scalarValues.clientDir || '')
+        ) {
+          patchLoadedRef.current = false;
+        }
         await loadOaWidgetState();
       }
     } catch (e) {
@@ -439,7 +564,11 @@ export function SettingsView() {
     if (!res.canceled && res.path) {
       setValues((v) => ({ ...v, [key]: res.path }));
       if (key === 'clientDir') {
-        await loadPatch(res.path);
+        if (settingsSection === 'patch') {
+          await loadPatch(res.path);
+        } else {
+          patchLoadedRef.current = false;
+        }
       }
     }
   };
@@ -453,28 +582,110 @@ export function SettingsView() {
     }
   };
 
-  return (
-    <div className="flex-1 overflow-y-auto">
-      <div className="p-6 space-y-6 max-w-6xl mx-auto w-full">
-        <div className="flex items-center justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="text-[18px] font-semibold">系统设置</h1>
-            <p className="text-[12px] truncate" style={{ color: 'var(--text-muted)' }}>
-              桌面版独立运行配置 · 数据库：{paths.dbPath || '~/.epoint-chat-desktop/panel.db'}
-            </p>
-          </div>
-          <button
-            onClick={handleSaveConfig}
-            disabled={saving}
-            className="flex items-center gap-1.5 px-3.5 h-8 rounded-md text-[12px] font-medium text-white cursor-pointer whitespace-nowrap shrink-0"
-            style={{ backgroundColor: 'var(--brand)' }}
+  const currentSectionMeta =
+    SETTINGS_SECTIONS.find((item) => item.id === settingsSection) || SETTINGS_SECTIONS[0];
+  const mainSections = SETTINGS_SECTIONS.slice(0, -1);
+  const bottomSection = SETTINGS_SECTIONS[SETTINGS_SECTIONS.length - 1];
+  const updateHasAction =
+    updaterInfo?.status === 'available' ||
+    updaterInfo?.status === 'downloading' ||
+    updaterInfo?.status === 'downloaded';
+  const updateMenuBadge =
+    updaterInfo?.status === 'downloaded'
+      ? '待重启'
+      : updaterInfo?.status === 'downloading'
+        ? `${Math.round(updaterInfo.progress?.percent || 0)}%`
+        : updaterInfo?.status === 'available'
+          ? '有更新'
+          : '';
+
+  const renderSectionButton = (item: SettingsNavItem) => {
+    const Icon = item.icon;
+    const active = settingsSection === item.id;
+    const isUpdateItem = item.id === 'update';
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => setSettingsSection(item.id)}
+        aria-current={active ? 'page' : undefined}
+        className="w-full h-9 px-2.5 rounded-lg flex items-center gap-2.5 text-left transition-colors hover:bg-[var(--bg-hover)] cursor-pointer"
+        style={{
+          backgroundColor: active ? 'var(--brand-soft)' : 'transparent',
+          color: active ? 'var(--brand)' : 'var(--text-secondary)'
+        }}
+      >
+        <Icon className="w-4 h-4 shrink-0" />
+        <span className="text-[12.5px] font-medium truncate flex-1">{item.label}</span>
+        {isUpdateItem && updateHasAction ? (
+          <span
+            className="px-1.5 h-[18px] rounded-full text-[10px] font-semibold flex items-center justify-center text-white shrink-0"
+            style={{
+              backgroundColor: updaterInfo?.status === 'downloaded' ? 'var(--success)' : 'var(--brand)'
+            }}
           >
-            <Save className="w-3.5 h-3.5" />
-            <span>{saving ? '保存中…' : '保存运行配置'}</span>
-          </button>
+            {updateMenuBadge}
+          </span>
+        ) : null}
+      </button>
+    );
+  };
+
+  return (
+    <div className="flex-1 min-w-0 min-h-0 flex overflow-hidden">
+      {/* 左侧设置二级菜单 */}
+      <nav
+        aria-label="系统设置菜单"
+        className="w-[208px] shrink-0 h-full overflow-y-auto border-r flex flex-col py-3 px-2.5 select-none"
+        style={{ backgroundColor: 'var(--bg-base)', borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="px-2.5 pb-2 mb-1">
+          <div className="text-[13px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+            系统设置
+          </div>
+          <div className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
+            桌面版独立运行配置
+          </div>
         </div>
 
+        <div className="flex flex-col gap-0.5">
+          {mainSections.map(renderSectionButton)}
+        </div>
+
+        <div
+          className="mt-auto pt-2.5 border-t"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          {renderSectionButton(bottomSection)}
+        </div>
+      </nav>
+
+      {/* 右侧当前激活配置区 */}
+      <div className="flex-1 min-w-0 overflow-y-auto">
+        <div className="p-6 space-y-5 max-w-5xl mx-auto w-full">
+          <div className="flex items-start justify-between gap-4 pb-3 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div className="min-w-0">
+              <h1 className="text-[18px] font-semibold">{currentSectionMeta.label}</h1>
+              <p className="text-[12px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                {currentSectionMeta.description}
+              </p>
+              <p className="text-[11px] mt-1 truncate font-mono" style={{ color: 'var(--text-muted)' }}>
+                数据库：{paths.dbPath || '~/.epoint-chat-desktop/panel.db'}
+              </p>
+            </div>
+            <button
+              onClick={handleSaveConfig}
+              disabled={saving}
+              className="flex items-center gap-1.5 px-3.5 h-8 rounded-md text-[12px] font-medium text-white cursor-pointer whitespace-nowrap shrink-0"
+              style={{ backgroundColor: 'var(--brand)' }}
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{saving ? '保存中…' : '保存运行配置'}</span>
+            </button>
+          </div>
+
       {/* 应用本体检测与在线更新 */}
+      {settingsSection === 'update' ? (
       <section className="p-4 rounded-xl border space-y-3" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2 min-w-0">
@@ -685,8 +896,10 @@ export function SettingsView() {
           </span>
         </div>
       </section>
+      ) : null}
 
       {/* 运行日志与问题诊断 */}
+      {settingsSection === 'diagnostics' ? (
       <section className="p-4 rounded-xl border space-y-3" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2 min-w-0">
@@ -767,8 +980,10 @@ export function SettingsView() {
           </div>
         ) : null}
       </section>
+      ) : null}
 
       {/* DeepSeek 官方 API Key */}
+      {settingsSection === 'model' ? (
       <section className="p-4 rounded-xl border space-y-3" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-[14px]">
@@ -1096,8 +1311,10 @@ export function SettingsView() {
           </p>
         </div>
       </section>
+      ) : null}
 
       {/* OA 消息归纳与桌面待办小工具 */}
+      {settingsSection === 'oa' ? (
       <section className="p-4 rounded-xl border space-y-4" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2 font-semibold text-[14px]">
@@ -1324,11 +1541,13 @@ export function SettingsView() {
         </div>
 
         <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-          OA 模块的 AI 研判直接复用上方「DeepSeek 官方 API 配置」，无需单独配置模型；渲染进程不接触任何 OA 令牌或 Cookie。
+          OA 模块的 AI 研判直接复用「模型与 API 配置」中的主/备选模型配置，无需单独配置模型；渲染进程不接触任何 OA 令牌或 Cookie。
         </div>
       </section>
+      ) : null}
 
       {/* 路径与运行参数 */}
+      {settingsSection === 'params' ? (
       <section className="p-4 rounded-xl border space-y-3" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
         <div className="font-semibold text-[14px]">路径与排查参数</div>
         <div className="grid grid-cols-2 gap-3">
@@ -1401,8 +1620,10 @@ export function SettingsView() {
             ))}
         </div>
       </section>
+      ) : null}
 
       {/* EpointMsg 客户端发送补丁向导 */}
+      {settingsSection === 'patch' ? (
       <section className="p-4 rounded-xl border space-y-3" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 font-semibold text-[14px]">
@@ -1412,10 +1633,11 @@ export function SettingsView() {
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
             <button
               onClick={() => loadPatch(values.clientDir || '')}
-              className="flex items-center gap-1 px-2.5 h-7 rounded text-[12px] border hover:bg-[var(--bg-hover)] cursor-pointer whitespace-nowrap shrink-0"
+              disabled={patchLoading}
+              className="flex items-center gap-1 px-2.5 h-7 rounded text-[12px] border hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
               style={{ borderColor: 'var(--border-subtle)' }}
             >
-              <RefreshCw className="w-3 h-3" /> 刷新检测
+              <RefreshCw className={`w-3 h-3 ${patchLoading ? 'animate-spin' : ''}`} /> {patchLoading ? '检测中…' : '刷新检测'}
             </button>
             <button
               onClick={async () => {
@@ -1492,6 +1714,11 @@ export function SettingsView() {
         {patchError ? (
           <div className="text-[12px]" style={{ color: 'var(--danger)' }}>
             补丁检测失败：{patchError}
+          </div>
+        ) : patchLoading && !patchInfo ? (
+          <div className="flex items-center gap-2 text-[12px]" style={{ color: 'var(--text-muted)' }}>
+            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            <span>正在检测 EpointMsg 客户端目录与补丁状态…</span>
           </div>
         ) : !patchInfo?.detected ? (
           <div className="flex items-center justify-between gap-2 text-[12px]" style={{ color: 'var(--text-muted)' }}>
@@ -1570,14 +1797,18 @@ export function SettingsView() {
           </div>
         )}
       </section>
+      ) : null}
 
       {/* 项目管理：目录、Agent 启动目录、导入 */}
-      <ProjectsSection onSaved={loadAll} refreshKey={projectsRefreshKey} />
+      {settingsSection === 'projects' ? (
+        <ProjectsSection onSaved={loadAll} refreshKey={projectsRefreshKey} />
+      ) : null}
 
       {/* Agent 自动检测（只读） */}
-      <AgentsSection />
+      {settingsSection === 'agents' ? <AgentsSection /> : null}
 
       {/* 人员与项目归属 */}
+      {settingsSection === 'bindings' ? (
       <section className="p-4 rounded-xl border space-y-3" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
         <div className="flex items-center justify-between">
           <div className="font-semibold text-[14px]">人员与项目归属 ({bindings.length})</div>
@@ -1648,8 +1879,10 @@ export function SettingsView() {
           {!bindings.length ? <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>暂无人员绑定</div> : null}
         </div>
       </section>
+      ) : null}
 
       {/* 自动发送敏感词 */}
+      {settingsSection === 'sensitive' ? (
       <section className="p-4 rounded-xl border space-y-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
         <div className="flex items-center justify-between">
           <div className="font-semibold text-[14px]">自动发送敏感词（每行一个，命中即拦截转人工）</div>
@@ -1669,6 +1902,8 @@ export function SettingsView() {
           style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
         />
       </section>
+      ) : null}
+        </div>
       </div>
     </div>
   );

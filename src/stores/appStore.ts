@@ -5,6 +5,18 @@ const toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 export type NavTab = 'workbench' | 'messages' | 'oa' | 'reports' | 'audit' | 'settings';
 
+export type SettingsSection =
+  | 'model'
+  | 'oa'
+  | 'params'
+  | 'patch'
+  | 'projects'
+  | 'agents'
+  | 'bindings'
+  | 'sensitive'
+  | 'diagnostics'
+  | 'update';
+
 export interface ToastItem {
   id: string;
   tone: 'info' | 'success' | 'warning' | 'error';
@@ -24,6 +36,7 @@ export interface AppStatus {
 
 interface AppState {
   tab: NavTab;
+  settingsSection: SettingsSection;
   theme: 'dark' | 'light';
   navExpanded: boolean;
   status: AppStatus | null;
@@ -31,6 +44,8 @@ interface AppState {
   syncing: boolean;
   toasts: ToastItem[];
   setTab: (tab: NavTab) => void;
+  setSettingsSection: (section: SettingsSection) => void;
+  openSettingsSection: (section: SettingsSection) => void;
   toggleTheme: () => void;
   toggleNavExpanded: () => void;
   refreshStatus: () => Promise<void>;
@@ -61,6 +76,7 @@ function resolveInitialTheme(): 'dark' | 'light' {
 
 export const useAppStore = create<AppState>((set, get) => ({
   tab: 'workbench',
+  settingsSection: 'model',
   theme: resolveInitialTheme(),
   navExpanded: true,
   status: null,
@@ -69,6 +85,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   toasts: [],
 
   setTab: (tab) => set({ tab }),
+
+  setSettingsSection: (settingsSection) => set({ settingsSection }),
+
+  openSettingsSection: (settingsSection) => set({ tab: 'settings', settingsSection }),
 
   toggleNavExpanded: () => set((s) => ({ navExpanded: !s.navExpanded })),
 

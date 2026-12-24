@@ -11,6 +11,8 @@
 import { normalizeMessage, conversationIdOf } from '../parse/message.js';
 
 const PAGE_SIZE = 50;
+const ENRICH_COOLDOWN_MS = 10 * 60 * 1000;
+const ENRICH_WINDOW_MS = 60 * 24 * 3600 * 1000;
 
 export class Syncer {
   constructor({ bridge, store, config, logger, onProgress }) {
@@ -24,6 +26,8 @@ export class Syncer {
     const saved = store.get("SELECT value FROM settings WHERE key = 'lastSyncAt'");
     this.lastSyncAt = saved && Number(saved.value) ? Number(saved.value) : 0;
     this.lastError = null;
+    this._lastEnrichAt = 0;
+    this._syncProfileNames = null;
   }
 
   /** 同步状态。 */
@@ -54,6 +58,7 @@ export class Syncer {
     const progress = options.onProgress || this.onProgress;
     let added = 0;
     try {
+      this._syncProfileNames = this.profileNames();
       const all = await this.bridge.listConversations({ pageSize: 50 });
       progress({ phase: 'conversations', done: 0, total: all.length, added: 0 });
       this.upsertConversations(all);
@@ -82,7 +87,7 @@ export class Syncer {
       const ms = Date.now() - startedAt;
       // 同步收尾：补全发送者姓名（私聊取会话标题，群聊走 get_profile）
       try {
-        await this.enrichNames();
+        await this.enrichNames({ added, force: Boolean(options.force) });
       } catch (error) {
         this.logger.warn(`补全发送者姓名失败：${error instanceof Error ? error.message : String(error)}`);
       }
@@ -92,6 +97,7 @@ export class Syncer {
       this.lastError = error instanceof Error ? error.message : String(error);
       throw error;
     } finally {
+      this._syncProfileNames = null;
       this.running = false;
     }
   }
@@ -249,13 +255,15 @@ export class Syncer {
   insertMessages(list, { type, targetId }) {
     const convId = conversationIdOf(type, targetId);
     let inserted = 0;
-    const knownNames = this.profileNames();
+    const knownNames = this._syncProfileNames || this.profileNames();
+    let myUid = this.myUserId();
     this.store.transaction(() => {
       for (const raw of list) {
         const message = normalizeMessage(raw, { conversationType: type, targetId });
         if (!message) continue;
-        if (message.direction === 1 && message.senderId && !this.myUserId()) {
+        if (message.direction === 1 && message.senderId && !myUid) {
           this.setSetting('myUserId', message.senderId);
+          myUid = message.senderId;
         }
         const senderName =
           message.direction === 1 ? '我' : knownNames.get(message.senderId) || message.senderId.slice(0, 8);
@@ -301,9 +309,15 @@ export class Syncer {
    * 补全发送者姓名：
    * 1. 私聊会话的标题就是对方名字，直接回填；
    * 2. 群聊里出现但本地没有资料的 userId，批量走 get_profile；
-   * 3. 两类结果都写回 profiles 与 messages.sender_name。
+   * 3. 两类结果都在事务内写回 profiles 与 messages.sender_name。
+   * 增量同步且 added === 0 时，10 分钟冷却期内直接跳过，避免反复扫描。
    */
-  async enrichNames() {
+  async enrichNames({ added = 0, force = false } = {}) {
+    const startedAt = Date.now();
+    if (!force && added === 0 && this._lastEnrichAt > 0 && startedAt - this._lastEnrichAt < ENRICH_COOLDOWN_MS) {
+      return { resolved: 0, skipped: true };
+    }
+
     // 0) 先拿到自己的显示名，供「群聊 @我」规则使用
     const myUserId = this.myUserId();
     if (myUserId && !this.store.get("SELECT value FROM settings WHERE key = 'selfName'")) {
@@ -316,33 +330,41 @@ export class Syncer {
       }
     }
 
-    // 1) 私聊：用会话标题补
-    this.store.run(
-      `UPDATE messages SET sender_name = (
-         SELECT c.title FROM conversations c
-         WHERE c.conversation_type = 1 AND c.target_id = messages.sender_id
-         LIMIT 1)
-       WHERE direction <> 1 AND sent_time > ?
-         AND EXISTS (SELECT 1 FROM conversations c WHERE c.conversation_type = 1 AND c.target_id = messages.sender_id AND c.title <> '')
-         AND (sender_name IS NULL OR sender_name = '' OR sender_name = substr(sender_id, 1, 8))`,
-      Date.now() - 60 * 24 * 3600 * 1000
-    );
+    const latestRow = this.store.get('SELECT MAX(sent_time) AS t FROM messages');
+    const latestSentTime = Number((latestRow && latestRow.t) || 0);
+    // 生产库均为 Unix 毫秒时间戳（> 1e12），非 force 模式下仅扫描近 60 天；兼容单测中的小整数模拟时间戳
+    const cutoff = !force && latestSentTime > 1e12 ? Date.now() - ENRICH_WINDOW_MS : 0;
 
-    // 2) 群成员：找出还没有名字的 sender
+    // 1) 私聊：用会话标题补
+    this.store.transaction(() => {
+      this.store.run(
+        `UPDATE messages SET sender_name = (
+           SELECT c.title FROM conversations c
+           WHERE c.conversation_type = 1 AND c.target_id = messages.sender_id
+           LIMIT 1)
+         WHERE direction <> 1 AND sent_time > ?
+           AND EXISTS (SELECT 1 FROM conversations c WHERE c.conversation_type = 1 AND c.target_id = messages.sender_id AND c.title <> '')
+           AND (sender_name IS NULL OR sender_name = '' OR sender_name = substr(sender_id, 1, 8))`,
+        cutoff
+      );
+    });
+
+    // 2) 群成员：找出近期还没有名字的 sender
     const rows = this.store.all(
       `SELECT DISTINCT m.sender_id AS senderId
        FROM messages m
-       WHERE m.sender_id <> '' AND m.direction <> 1
+       WHERE m.sender_id <> '' AND m.direction <> 1 AND m.sent_time > ?
          AND (m.sender_name IS NULL OR m.sender_name = '' OR m.sender_name = substr(m.sender_id, 1, 8))
-       LIMIT 600`
+       LIMIT 600`,
+      cutoff
     );
-    const knownProfiles = this.profileNames();
+    const knownProfiles = this._syncProfileNames || this.profileNames();
     const unknown = rows
       .map((row) => row.senderId)
       .filter((id) => id && id.length > 8 && !knownProfiles.has(id));
-    if (!unknown.length) return { resolved: 0 };
 
     let resolved = 0;
+    const fetched = [];
     for (let start = 0; start < unknown.length; start += 40) {
       const chunk = unknown.slice(start, start + 40).map((id) => ({ conversationType: 1, targetId: id }));
       let items = [];
@@ -352,32 +374,47 @@ export class Syncer {
         this.logger.warn(`get_profile 失败：${error instanceof Error ? error.message : String(error)}`);
         break;
       }
-      const now = Date.now();
       for (const item of items || []) {
         if (!item || !item.targetId || !item.name) continue;
+        fetched.push(item);
+      }
+    }
+
+    // 3) 统一在一个事务内写入 profiles 并按 idx_msg_sender 回填 messages.sender_name
+    const now = Date.now();
+    this.store.transaction(() => {
+      for (const item of fetched) {
+        const targetId = String(item.targetId);
+        const name = String(item.name);
         this.store.run(
           `INSERT INTO profiles (target_id, conversation_type, name, updated_at) VALUES (?, ?, ?, ?)
            ON CONFLICT(target_id) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at`,
-          String(item.targetId),
+          targetId,
           Number(item.conversationType) || 1,
-          String(item.name),
+          name,
           now
         );
         this.store.run(
           'UPDATE messages SET sender_name = ? WHERE sender_id = ? AND direction <> 1',
-          String(item.name),
-          String(item.targetId)
+          name,
+          targetId
         );
+        knownProfiles.set(targetId, name);
         resolved += 1;
       }
-    }
-    // 3) 资料补完后，把 messages 里仍是 ID 的记录用 profiles 再刷一遍
-    this.store.run(
-      `UPDATE messages SET sender_name = (
-         SELECT p.name FROM profiles p WHERE p.target_id = messages.sender_id LIMIT 1)
-       WHERE direction <> 1 AND (sender_name IS NULL OR sender_name = '' OR sender_name = substr(sender_id, 1, 8))
-         AND EXISTS (SELECT 1 FROM profiles p WHERE p.target_id = messages.sender_id AND p.name <> '')`
-    );
+      if (resolved > 0 || added > 0 || force) {
+        this.store.run(
+          `UPDATE messages SET sender_name = (
+             SELECT p.name FROM profiles p WHERE p.target_id = messages.sender_id LIMIT 1)
+           WHERE direction <> 1 AND sent_time > ?
+             AND (sender_name IS NULL OR sender_name = '' OR sender_name = substr(sender_id, 1, 8))
+             AND EXISTS (SELECT 1 FROM profiles p WHERE p.target_id = messages.sender_id AND p.name <> '')`,
+          cutoff
+        );
+      }
+    });
+
+    this._lastEnrichAt = Date.now();
     return { resolved };
   }
 

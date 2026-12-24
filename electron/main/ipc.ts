@@ -11,7 +11,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { extname, isAbsolute, relative, resolve } from 'node:path';
 import { detectAgentCwd, resolveAgentCwd } from '../../core/agents/project-cwd.js';
 import { scanAgents, readAgentFile } from '../../core/agents/discover.js';
-import { probeClaude } from '../../core/engines/claude-code.js';
+import { probeClaudeAsync } from '../../core/engines/claude-code.js';
 import { dataDir } from '../../core/paths.js';
 import type { OaWidgetManager } from './oa-widget.js';
 import type { DesktopUpdater } from './updater.js';
@@ -20,6 +20,41 @@ const BLOCKED_OPEN_EXTS = new Set([
   '.exe', '.bat', '.cmd', '.com', '.msi', '.msp', '.ps1', '.psm1',
   '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.scr', '.pif', '.lnk', '.hta', '.reg'
 ]);
+
+const INTERACTIVE_DIALOG_OPS = new Set([
+  'dialog.pickDirectory',
+  'dialog.pickFile',
+  'diagnostics.exportBundle'
+]);
+
+const LONG_RUNNING_OPS = new Set([
+  'updater.download',
+  'updater.check',
+  'startInvestigation',
+  'analyzeCase',
+  'analyzeTodo',
+  'generateReport',
+  'regenerateReportDay',
+  'sync',
+  'oaSync',
+  'oaTriage',
+  'oaRunAutoHandle',
+  'oaFetchMailDetail',
+  'scanTodos',
+  'reviewResolution',
+  'reviewResolutions',
+  'summarizeConversations',
+  'llm.probe',
+  'llm.listModels',
+  'patch.apply',
+  'patch.revert'
+]);
+
+let lastIpcOp = '(none)';
+
+export function getLastIpcOp(): string {
+  return lastIpcOp;
+}
 
 function isWithinAllowedRoot(targetAbs: string, roots: string[]): boolean {
   const normTarget = resolve(targetAbs);
@@ -162,8 +197,10 @@ export function registerIpc({
       readAgentFile(String(args.path || ''), { customAgents: (runtime.config.customAgents as any) || [] } as any),
 
     /** claude 是否可用及版本，以及今日已用排查次数。 */
-    'agents.claudeStatus': () => {
-      const status = probeClaude(String(runtime.config.investClaudePath || ''));
+    'agents.claudeStatus': async (args) => {
+      const status = await probeClaudeAsync(String(runtime.config.investClaudePath || ''), {
+        force: Boolean(args?.force)
+      });
       const now = new Date();
       const pad = (n: number) => String(n).padStart(2, '0');
       const key = `claudeRuns:${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
@@ -586,35 +623,48 @@ export function registerIpc({
   ipcMain.handle('epcp:invoke', async (_event, payload: { op?: string; args?: Record<string, unknown> }) => {
     const op = payload && typeof payload.op === 'string' ? payload.op : '';
     const args = (payload && payload.args) || {};
-    const desktopHandler = desktopHandlers[op];
-    if (desktopHandler) {
-      try {
-        const data = await desktopHandler(args);
-        return { ok: true, data: data === undefined ? null : data };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        runtime.logger.warn(`桌面操作 ${op} 失败：${message}`);
-        return { ok: false, error: message };
-      }
-    }
-
-    // status 补充返回 DeepSeek API Key 状态
-    const result = await runtime.dispatch({ op, args });
-    if (op === 'status' && result.ok && result.data && typeof result.data === 'object') {
-      (result.data as Record<string, unknown>).apiKey = runtime.llm.getApiKeyStatus();
-    }
-    // updateConfig 修改 oaWidgetEnabled 后即时拉起或关闭浮窗，并同步托盘状态
-    if (op === 'updateConfig' && result.ok && (result.data as { ok?: boolean } | null)?.ok !== false) {
-      if (oaWidget) {
+    lastIpcOp = op || '(empty)';
+    const t0 = Date.now();
+    try {
+      const desktopHandler = desktopHandlers[op];
+      if (desktopHandler) {
         try {
-          oaWidget.syncWithConfig();
+          const data = await desktopHandler(args);
+          return { ok: true, data: data === undefined ? null : data };
         } catch (error) {
-          runtime.logger.warn(`OA 浮窗联动失败：${error instanceof Error ? error.message : String(error)}`);
+          const message = error instanceof Error ? error.message : String(error);
+          runtime.logger.warn(`桌面操作 ${op} 失败：${message}`);
+          return { ok: false, error: message };
         }
       }
-      onConfigChanged?.();
+
+      // status 补充返回 DeepSeek API Key 状态
+      const result = await runtime.dispatch({ op, args });
+      if (op === 'status' && result.ok && result.data && typeof result.data === 'object') {
+        (result.data as Record<string, unknown>).apiKey = runtime.llm.getApiKeyStatus();
+      }
+      // updateConfig 修改 oaWidgetEnabled 后即时拉起或关闭浮窗，并同步托盘状态
+      if (op === 'updateConfig' && result.ok && (result.data as { ok?: boolean } | null)?.ok !== false) {
+        if (oaWidget) {
+          try {
+            oaWidget.syncWithConfig();
+          } catch (error) {
+            runtime.logger.warn(`OA 浮窗联动失败：${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+        onConfigChanged?.();
+      }
+      return result;
+    } finally {
+      const costMs = Date.now() - t0;
+      if (costMs > 500 && !INTERACTIVE_DIALOG_OPS.has(op)) {
+        if (LONG_RUNNING_OPS.has(op)) {
+          runtime.logger.info(`[perf] 长耗时 IPC ${op} 耗时 ${costMs}ms`);
+        } else {
+          runtime.logger.warn(`[perf] 慢 IPC ${op} 耗时 ${costMs}ms`);
+        }
+      }
     }
-    return result;
   });
 
   // 实时推送核心事件到渲染进程（同时广播给 OA 桌面浮窗）

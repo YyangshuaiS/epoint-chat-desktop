@@ -21,7 +21,9 @@ const scripts = [
   'selftest-oa-m5.mjs',
   'selftest-oa-mail-deep.mjs',
   'selftest-bugfix-regressions.mjs',
-  'selftest-updater.mjs'
+  'selftest-updater.mjs',
+  'selftest-settings-nav.mjs',
+  'selftest-perf-unresponsive.mjs'
 ];
 
 let failed = 0;

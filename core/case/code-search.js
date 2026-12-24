@@ -5,6 +5,7 @@
  * 带文件大小、文件类型、命中数上限，保证有界返回。
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, relative, extname } from 'node:path';
 
 const TEXT_EXTENSIONS = new Set([
@@ -78,6 +79,122 @@ export function searchCode(roots, options = {}) {
       }
     }
     if (hits.length >= limit) break;
+  }
+  return { hits, scanned, truncated };
+}
+
+/**
+ * 异步分片检索（不阻塞 Electron 主进程事件循环，不依赖独立 worker 文件，兼容单 bundle 打包）。
+ * @param {Array<{label: string, path: string, writable?: boolean}>} roots
+ * @param {{pattern: string, glob?: string, limit?: number, maxFiles?: number, timeBudgetMs?: number}} options
+ */
+export async function searchCodeAsync(roots, options = {}) {
+  const limit = Math.min(Number(options.limit) || 60, 300);
+  const maxFiles = Math.min(Number(options.maxFiles) || 12000, 60000);
+  const timeBudgetMs = Math.max(500, Number(options.timeBudgetMs) || 15_000);
+  const pattern = buildPattern(options.pattern);
+  const globSuffix = options.glob ? String(options.glob).replace(/^\*+/, '') : '';
+  const hits = [];
+  let scanned = 0;
+  let truncated = false;
+  const startedAt = Date.now();
+  let sliceStart = startedAt;
+  let opsInSlice = 0;
+
+  const isOverBudget = () => Date.now() - startedAt >= timeBudgetMs;
+  const maybeYield = async () => {
+    opsInSlice += 1;
+    if (opsInSlice >= 20 || Date.now() - sliceStart >= 12) {
+      opsInSlice = 0;
+      await new Promise((resolve) => setImmediate(resolve));
+      sliceStart = Date.now();
+    }
+  };
+
+  async function walkAsync(dir, depth, budget, out) {
+    if (depth > 12 || budget.count >= budget.limit) return;
+    if (isOverBudget()) {
+      truncated = true;
+      return;
+    }
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    await maybeYield();
+    for (const entry of entries) {
+      if (budget.count >= budget.limit) return;
+      if (isOverBudget()) {
+        truncated = true;
+        return;
+      }
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (SKIP_DIRS.has(entry.name)) continue;
+        if (entry.name.startsWith('.') && entry.name !== '.claude') continue;
+        await walkAsync(full, depth + 1, budget, out);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const ext = extname(entry.name).toLowerCase();
+      if (TEXT_EXTENSIONS.has(ext)) {
+        budget.count += 1;
+        out.push(full);
+      }
+    }
+  }
+
+  for (const root of roots) {
+    if (!root || !root.path) continue;
+    if (isOverBudget()) {
+      truncated = true;
+      break;
+    }
+    let rootStat;
+    try {
+      rootStat = await stat(root.path);
+    } catch {
+      continue;
+    }
+    if (!rootStat.isDirectory()) continue;
+    const budget = { count: 0, limit: maxFiles };
+    const files = [];
+    await walkAsync(root.path, 0, budget, files);
+    files.sort((a, b) => priorityOf(a) - priorityOf(b));
+    for (const file of files) {
+      if (hits.length >= limit || scanned >= maxFiles || isOverBudget()) {
+        truncated = true;
+        break;
+      }
+      if (globSuffix && !file.endsWith(globSuffix)) continue;
+      scanned += 1;
+      await maybeYield();
+      let text;
+      try {
+        const info = await stat(file);
+        if (info.size > MAX_FILE_BYTES) continue;
+        text = await readFile(file, 'utf8');
+      } catch {
+        continue;
+      }
+      if (text.includes('\u0000')) continue;
+      const lines = text.split(/\r?\n/);
+      for (let index = 0; index < lines.length; index += 1) {
+        if (!pattern.test(lines[index])) continue;
+        hits.push({
+          layer: root.label,
+          writable: Boolean(root.writable),
+          file: file.replace(/\\/g, '/'),
+          relative: relative(root.path, file).replace(/\\/g, '/'),
+          line: index + 1,
+          text: lines[index].trim().slice(0, 240)
+        });
+        if (hits.length >= limit) break;
+      }
+    }
+    if (hits.length >= limit || truncated) break;
   }
   return { hits, scanned, truncated };
 }

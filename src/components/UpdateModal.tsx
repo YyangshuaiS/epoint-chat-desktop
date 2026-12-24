@@ -94,7 +94,7 @@ export function UpdateModal() {
     checkForUpdates,
     openReleases
   } = useUpdaterStore();
-  const setTab = useAppStore((s) => s.setTab);
+  const openSettingsSection = useAppStore((s) => s.openSettingsSection);
 
   const noteBlocks = useMemo(() => parseNotes(info?.releaseNotes || ''), [info?.releaseNotes]);
 
@@ -341,7 +341,7 @@ export function UpdateModal() {
                 <button
                   onClick={() => {
                     closeModal();
-                    setTab('settings');
+                    openSettingsSection('update');
                   }}
                   className="px-3 h-8 rounded-md text-[12px] border hover:bg-[var(--bg-hover)] cursor-pointer"
                   style={{ borderColor: 'var(--border-subtle)' }}

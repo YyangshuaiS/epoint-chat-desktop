@@ -53,16 +53,46 @@ function mtimeOf(path) {
   }
 }
 
-/** 只在内存中缓存令牌；文件变化时重新读。 */
-export function createTokenProvider(resolvePath) {
-  let cache = { path: null, stamp: -1, token: '' };
-  return function getToken() {
-    const path = resolvePath();
+/**
+ * 只在内存中缓存令牌；文件未变化时直接命中缓存（不再每次 RPC 调用 resolvePath）。
+ * 同时支持同步或返回 Promise 的 resolvePath，并暴露 invalidate() 主动失效缓存。
+ */
+export function createTokenProvider(resolvePath, options = {}) {
+  let cache = { key: '', path: null, stamp: -1, token: '' };
+  const keyOf = typeof options.keyOf === 'function' ? options.keyOf : null;
+
+  function applyResolved(path, key) {
     if (!path) throw new Error('未找到 EpointMsg 的 setting_rong.json，请确认客户端已登录');
     const stamp = mtimeOf(path);
-    if (cache.path === path && cache.stamp === stamp) return cache.token;
+    if (cache.path === path && cache.stamp === stamp && cache.stamp > 0 && cache.key === key) {
+      return cache.token;
+    }
     const token = readMcpToken(path);
-    cache = { path, stamp, token };
+    cache = { key, path, stamp, token };
     return token;
+  }
+
+  function getToken() {
+    const key = keyOf ? String(keyOf() || '') : '';
+    if (cache.path && cache.key === key) {
+      const stamp = mtimeOf(cache.path);
+      if (stamp > 0) {
+        if (stamp === cache.stamp) return cache.token;
+        const token = readMcpToken(cache.path);
+        cache = { key, path: cache.path, stamp, token };
+        return token;
+      }
+    }
+    const resolved = resolvePath();
+    if (resolved && typeof resolved.then === 'function') {
+      return resolved.then((path) => applyResolved(path, key));
+    }
+    return applyResolved(resolved, key);
+  }
+
+  getToken.invalidate = () => {
+    cache = { key: '', path: null, stamp: -1, token: '' };
   };
+
+  return getToken;
 }

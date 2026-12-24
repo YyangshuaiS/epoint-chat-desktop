@@ -7,7 +7,12 @@
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
-import { resolveClientRoot, probeWindowsClientDirs } from '../scripts/patch-mcp/client-detect.js';
+import {
+  resolveClientRoot,
+  probeWindowsClientDirs,
+  probeWindowsClientDirsAsync,
+  getCachedWindowsClientDirs
+} from '../scripts/patch-mcp/client-detect.js';
 
 /** 桌面版用户数据根目录。 */
 export function appHome() {
@@ -78,6 +83,36 @@ export function detectClientDir(configured, options = {}) {
     if (found) return { dir: found.dir, asar: found.asar };
   }
   const dynamic = probeWindowsClientDirs(options.mcpPort);
+  for (const dir of dynamic) {
+    const found = resolveClientRoot(dir);
+    if (found) return { dir: found.dir, asar: found.asar };
+  }
+  return null;
+}
+
+/** 快速探测客户端安装目录：仅检查静态候选与已有缓存，绝不同步启动 PowerShell。 */
+export function detectClientDirFast(configured, options = {}) {
+  const candidates = configured ? [configured, ...clientCandidates()] : clientCandidates();
+  for (const dir of candidates) {
+    const found = resolveClientRoot(dir);
+    if (found) return { dir: found.dir, asar: found.asar };
+  }
+  const cached = getCachedWindowsClientDirs(options.mcpPort);
+  for (const dir of cached) {
+    const found = resolveClientRoot(dir);
+    if (found) return { dir: found.dir, asar: found.asar };
+  }
+  return null;
+}
+
+/** 异步探测客户端安装目录：静态候选优先，未命中再异步执行 Windows 探测。 */
+export async function detectClientDirAsync(configured, options = {}) {
+  const candidates = configured ? [configured, ...clientCandidates()] : clientCandidates();
+  for (const dir of candidates) {
+    const found = resolveClientRoot(dir);
+    if (found) return { dir: found.dir, asar: found.asar };
+  }
+  const dynamic = await probeWindowsClientDirsAsync(options.mcpPort, { force: Boolean(options.force) });
   for (const dir of dynamic) {
     const found = resolveClientRoot(dir);
     if (found) return { dir: found.dir, asar: found.asar };

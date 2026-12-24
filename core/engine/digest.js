@@ -51,16 +51,61 @@ export class DigestEngine {
       ...params
     );
 
-    const cards = rows.map((row) => {
-      const participants = this.store.all(
-        `SELECT sender_name AS name, COUNT(*) AS n FROM messages
-         WHERE conversation_id = ? AND sent_time >= ? AND sent_time <= ? AND sender_name <> ''
-         GROUP BY sender_name ORDER BY n DESC LIMIT 3`,
-        row.convId,
+    if (!rows.length) return [];
+
+    // 批量预加载参与者与最新预览消息，消除 N+1 查询
+    const convIds = rows.map((row) => row.convId);
+    const participantsMap = new Map();
+    const previewMap = new Map();
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < convIds.length; i += CHUNK_SIZE) {
+      const chunk = convIds.slice(i, i + CHUNK_SIZE);
+      const ph = chunk.map(() => '?').join(',');
+      const partRows = this.store.all(
+        `SELECT conversation_id AS convId, sender_name AS name, COUNT(*) AS n
+         FROM messages
+         WHERE conversation_id IN (${ph}) AND sent_time >= ? AND sent_time <= ? AND sender_name <> ''
+         GROUP BY conversation_id, sender_name
+         ORDER BY conversation_id, n DESC`,
+        ...chunk,
         from,
         to
       );
-      const keywords = this.highlight(row.convId, from, to);
+      for (const item of partRows) {
+        let list = participantsMap.get(item.convId);
+        if (!list) {
+          list = [];
+          participantsMap.set(item.convId, list);
+        }
+        if (list.length < 3) list.push(item.name);
+      }
+
+      const prevRows = this.store.all(
+        `SELECT m.conversation_id AS convId, m.content_text AS text, m.sender_name AS senderName, m.direction AS direction
+         FROM messages m
+         INNER JOIN (
+           SELECT conversation_id, MAX(sent_time) AS max_time
+           FROM messages
+           WHERE conversation_id IN (${ph}) AND sent_time >= ? AND sent_time <= ?
+           GROUP BY conversation_id
+         ) latest ON m.conversation_id = latest.conversation_id AND m.sent_time = latest.max_time`,
+        ...chunk,
+        from,
+        to
+      );
+      for (const item of prevRows) {
+        if (previewMap.has(item.convId)) continue;
+        const who = Number(item.direction) === 1 ? '我' : item.senderName || '';
+        previewMap.set(item.convId, `${who ? `${who}：` : ''}${String(item.text || '').slice(0, 80)}`);
+      }
+    }
+
+    const projectFilter = filter.project && filter.project !== 'all' ? String(filter.project) : '';
+    const cards = rows.map((row, index) => {
+      const participants = participantsMap.get(row.convId) || [];
+      // 当会话数 > 60 且未按项目筛选时，仅对前 40 条热会话做关键词正则提取，避免主线程卡顿
+      const shouldHighlight = Boolean(projectFilter) || rows.length <= 60 || index < 40;
+      const keywords = shouldHighlight ? this.highlight(row.convId, from, to) : [];
       const project = matchProject(this.config.projects, `${row.title} ${keywords.join(' ')}`);
       return {
         conversationId: row.convId,
@@ -71,14 +116,13 @@ export class DigestEngine {
         messageCount: row.messageCount,
         firstTime: row.firstTime,
         lastTime: row.lastTime,
-        participants: participants.map((item) => item.name),
+        participants,
         keywords,
         projectId: project ? project.id : '',
-        preview: this.preview(row.convId, from, to)
+        preview: previewMap.get(row.convId) || ''
       };
     });
 
-    const projectFilter = filter.project && filter.project !== 'all' ? String(filter.project) : '';
     return projectFilter ? cards.filter((card) => card.projectId === projectFilter) : cards;
   }
 
@@ -104,11 +148,12 @@ export class DigestEngine {
     }));
   }
 
-  /** 会话高频词（粗略统计 2-4 字中文片段）。 */
+  /** 会话高频词（粗略统计最近 40 条消息的 2-4 字中文片段）。 */
   highlight(conversationId, from, to) {
     const rows = this.store.all(
       `SELECT content_text AS text FROM messages
-       WHERE conversation_id = ? AND sent_time >= ? AND sent_time <= ? AND direction <> 1 LIMIT 120`,
+       WHERE conversation_id = ? AND sent_time >= ? AND sent_time <= ? AND direction <> 1
+       ORDER BY sent_time DESC LIMIT 40`,
       conversationId,
       from,
       to

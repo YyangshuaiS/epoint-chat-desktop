@@ -2,7 +2,7 @@
 /** 客户端定位与进程检测（patch-mcp 共用）。 */
 import { existsSync, statSync, readdirSync, readFileSync, writeFileSync } from './raw-fs.js';
 import { dirname, join, normalize } from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { connect } from 'node:net';
 
 const CANDIDATES = [
@@ -14,8 +14,69 @@ const CANDIDATES = [
   'E:/APP/EpointMsg'
 ].filter(Boolean);
 
-const PROBE_CACHE_MS = 5000;
-let probeCache = { port: 0, at: 0, dirs: [] };
+const PROBE_CACHE_MS = 60_000;
+const PROBE_CACHE_FOUND_MS = 300_000;
+const PROBE_CACHE_EMPTY_MS = 60_000;
+const probeCacheByPort = new Map();
+const inflightProbes = new Map();
+
+function normalizePort(mcpPort = Number(process.env.EPOINT_MCP_PORT) || 9527) {
+  return Math.max(1, Math.min(65535, Math.trunc(Number(mcpPort) || 9527)));
+}
+
+function execFileAsync(command, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(command, args, options, (error, stdout, stderr) => {
+      if (error) {
+        error.stdout = stdout;
+        error.stderr = stderr;
+        reject(error);
+        return;
+      }
+      resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
+    });
+  });
+}
+
+function buildWindowsProbeScript(port) {
+  return [
+    '$dirs = New-Object System.Collections.Generic.List[string]',
+    `try { Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | ForEach-Object { $p = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue; if ($p -and $p.Path) { $dirs.Add((Split-Path $p.Path -Parent)) } } } catch {}`,
+    "try { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ($_.Path -like '*EpointMsg*' -or $_.ProcessName -like '*Epoint*' -or $_.Path -like '*新点*') } | ForEach-Object { $dirs.Add((Split-Path $_.Path -Parent)) } } catch {}",
+    "$regPaths = @('HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', 'HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*')",
+    "try { Get-ItemProperty $regPaths -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'EpointMsg|新点' -or $_.InstallLocation -match 'EpointMsg' } | ForEach-Object { if ($_.InstallLocation) { $dirs.Add($_.InstallLocation) }; if ($_.DisplayIcon) { $icon = ($_.DisplayIcon -split ',')[0].Trim('\"'); if ($icon) { $dirs.Add((Split-Path $icon -Parent)) } } } } catch {}",
+    '$dirs | Where-Object { $_ } | Select-Object -Unique'
+  ].join('; ');
+}
+
+function parseLines(out) {
+  return String(out || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+function setProbeCache(port, dirs) {
+  const ttl = dirs.length > 0 ? PROBE_CACHE_FOUND_MS : PROBE_CACHE_EMPTY_MS;
+  probeCacheByPort.set(port, { at: Date.now(), dirs, ttl });
+  return dirs;
+}
+
+/** 返回已缓存的 Windows 客户端目录，绝不触发 PowerShell。 */
+export function getCachedWindowsClientDirs(mcpPort = Number(process.env.EPOINT_MCP_PORT) || 9527) {
+  if (process.platform !== 'win32') return [];
+  const port = normalizePort(mcpPort);
+  const entry = probeCacheByPort.get(port);
+  if (!entry) return [];
+  if (Date.now() - entry.at >= entry.ttl) return [];
+  return entry.dirs;
+}
+
+/** 清空客户端探测缓存（供测试或配置变更后重探）。 */
+export function clearClientDetectCache() {
+  probeCacheByPort.clear();
+  inflightProbes.clear();
+}
 
 /**
  * 校验并归一化客户端根目录（含 resources/app.asar）。
@@ -49,19 +110,13 @@ export function resolveClientRoot(candidate) {
  */
 export function probeWindowsClientDirs(mcpPort = Number(process.env.EPOINT_MCP_PORT) || 9527) {
   if (process.platform !== 'win32') return [];
-  const port = Math.max(1, Math.min(65535, Math.trunc(Number(mcpPort) || 9527)));
+  const port = normalizePort(mcpPort);
   const now = Date.now();
-  if (probeCache.port === port && now - probeCache.at < PROBE_CACHE_MS) {
-    return probeCache.dirs;
+  const cached = probeCacheByPort.get(port);
+  if (cached && now - cached.at < Math.max(PROBE_CACHE_MS, cached.ttl)) {
+    return cached.dirs;
   }
-  const script = [
-    '$dirs = New-Object System.Collections.Generic.List[string]',
-    `try { Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | ForEach-Object { $p = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue; if ($p -and $p.Path) { $dirs.Add((Split-Path $p.Path -Parent)) } } } catch {}`,
-    "try { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ($_.Path -like '*EpointMsg*' -or $_.ProcessName -like '*Epoint*' -or $_.Path -like '*新点*') } | ForEach-Object { $dirs.Add((Split-Path $_.Path -Parent)) } } catch {}",
-    "$regPaths = @('HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', 'HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*')",
-    "try { Get-ItemProperty $regPaths -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'EpointMsg|新点' -or $_.InstallLocation -match 'EpointMsg' } | ForEach-Object { if ($_.InstallLocation) { $dirs.Add($_.InstallLocation) }; if ($_.DisplayIcon) { $icon = ($_.DisplayIcon -split ',')[0].Trim('\"'); if ($icon) { $dirs.Add((Split-Path $icon -Parent)) } } } } catch {}",
-    '$dirs | Where-Object { $_ } | Select-Object -Unique'
-  ].join('; ');
+  const script = buildWindowsProbeScript(port);
   try {
     const out = execFileSync('powershell', ['-NoProfile', '-Command', script], {
       encoding: 'utf8',
@@ -69,16 +124,44 @@ export function probeWindowsClientDirs(mcpPort = Number(process.env.EPOINT_MCP_P
       timeout: 5000,
       stdio: ['ignore', 'pipe', 'ignore']
     });
-    const dirs = out
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-    probeCache = { port, at: now, dirs };
-    return dirs;
+    return setProbeCache(port, parseLines(out));
   } catch {
-    probeCache = { port, at: now, dirs: [] };
-    return [];
+    return setProbeCache(port, []);
   }
+}
+
+/**
+ * 异步非阻塞 Windows 客户端目录探测（带缓存与单飞去重，不阻塞事件循环）。
+ */
+export async function probeWindowsClientDirsAsync(
+  mcpPort = Number(process.env.EPOINT_MCP_PORT) || 9527,
+  { force = false } = {}
+) {
+  if (process.platform !== 'win32') return [];
+  const port = normalizePort(mcpPort);
+  if (!force) {
+    const cached = probeCacheByPort.get(port);
+    if (cached && Date.now() - cached.at < cached.ttl) {
+      return cached.dirs;
+    }
+    const existing = inflightProbes.get(port);
+    if (existing) return existing;
+  }
+  const script = buildWindowsProbeScript(port);
+  const promise = execFileAsync('powershell', ['-NoProfile', '-Command', script], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 5000
+  })
+    .then(({ stdout }) => setProbeCache(port, parseLines(stdout)))
+    .catch(() => setProbeCache(port, []))
+    .finally(() => {
+      if (inflightProbes.get(port) === promise) {
+        inflightProbes.delete(port);
+      }
+    });
+  inflightProbes.set(port, promise);
+  return promise;
 }
 
 /** 找到含 resources/app.asar 的客户端目录。 */
@@ -89,6 +172,21 @@ export function detectClient(explicit, options = {}) {
     if (found) return found;
   }
   const dynamicList = probeWindowsClientDirs(options.mcpPort);
+  for (const dir of dynamicList) {
+    const found = resolveClientRoot(dir);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** 异步找到含 resources/app.asar 的客户端目录（静态候选优先，再异步动态探测）。 */
+export async function detectClientAsync(explicit, options = {}) {
+  const staticList = explicit ? [explicit, ...CANDIDATES] : CANDIDATES;
+  for (const dir of staticList) {
+    const found = resolveClientRoot(dir);
+    if (found) return found;
+  }
+  const dynamicList = await probeWindowsClientDirsAsync(options.mcpPort, { force: Boolean(options.force) });
   for (const dir of dynamicList) {
     const found = resolveClientRoot(dir);
     if (found) return found;
@@ -114,11 +212,8 @@ export function isPortOpen(host = '127.0.0.1', port = Number(process.env.EPOINT_
   });
 }
 
-/** 用 PowerShell 找可执行路径在客户端目录下或监听 MCP 端口的进程（参数走环境变量避免命令注入）。 */
-function clientProcessIds(clientDir = '', mcpPort = Number(process.env.EPOINT_MCP_PORT) || 9527) {
-  const port = Math.max(1, Math.min(65535, Math.trunc(Number(mcpPort) || 9527)));
-  const normalizedDir = clientDir ? normalize(String(clientDir)) : '';
-  const script = [
+function buildClientProcessIdsScript(port) {
+  return [
     '$ids = New-Object System.Collections.Generic.List[int]',
     '$dir = $env:EPOINT_CLIENT_DIR',
     'try {',
@@ -132,6 +227,20 @@ function clientProcessIds(clientDir = '', mcpPort = Number(process.env.EPOINT_MC
     `try { Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | ForEach-Object { if ($_.OwningProcess -gt 0) { $ids.Add([int]$_.OwningProcess) } } } catch {}`,
     '$ids | Select-Object -Unique'
   ].join('\n');
+}
+
+function parsePids(out) {
+  return String(out || '')
+    .split(/\r?\n/)
+    .map((line) => Number(line.trim()))
+    .filter((id) => Number.isInteger(id) && id > 0);
+}
+
+/** 用 PowerShell 找可执行路径在客户端目录下或监听 MCP 端口的进程（参数走环境变量避免命令注入）。 */
+function clientProcessIds(clientDir = '', mcpPort = Number(process.env.EPOINT_MCP_PORT) || 9527) {
+  const port = normalizePort(mcpPort);
+  const normalizedDir = clientDir ? normalize(String(clientDir)) : '';
+  const script = buildClientProcessIdsScript(port);
   try {
     const out = execFileSync('powershell', ['-NoProfile', '-Command', script], {
       encoding: 'utf8',
@@ -140,10 +249,26 @@ function clientProcessIds(clientDir = '', mcpPort = Number(process.env.EPOINT_MC
       stdio: ['ignore', 'pipe', 'ignore'],
       env: { ...process.env, EPOINT_CLIENT_DIR: normalizedDir }
     });
-    return out
-      .split(/\r?\n/)
-      .map((line) => Number(line.trim()))
-      .filter((id) => Number.isInteger(id) && id > 0);
+    return parsePids(out);
+  } catch {
+    return [];
+  }
+}
+
+/** 异步查找客户端相关进程 PID（非阻塞）。 */
+export async function clientProcessIdsAsync(clientDir = '', mcpPort = Number(process.env.EPOINT_MCP_PORT) || 9527) {
+  if (process.platform !== 'win32') return [];
+  const port = normalizePort(mcpPort);
+  const normalizedDir = clientDir ? normalize(String(clientDir)) : '';
+  const script = buildClientProcessIdsScript(port);
+  try {
+    const { stdout } = await execFileAsync('powershell', ['-NoProfile', '-Command', script], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 5000,
+      env: { ...process.env, EPOINT_CLIENT_DIR: normalizedDir }
+    });
+    return parsePids(stdout);
   } catch {
     return [];
   }
@@ -152,18 +277,23 @@ function clientProcessIds(clientDir = '', mcpPort = Number(process.env.EPOINT_MC
 /** 客户端是否在运行：返回 { running, pids, viaPort }。 */
 export async function inspectClientRunning(options = {}) {
   const port = Number(options.mcpPort || process.env.EPOINT_MCP_PORT) || 9527;
-  const pids = clientProcessIds(options.clientDir || '', port);
-  const portOpen = await isPortOpen('127.0.0.1', port);
+  const [pids, portOpen] = await Promise.all([
+    clientProcessIdsAsync(options.clientDir || '', port),
+    isPortOpen('127.0.0.1', port)
+  ]);
   return { running: pids.length > 0 || portOpen, pids, viaPort: portOpen };
 }
 
-/** 结束客户端进程（尽力而为）。 */
+/** 结束客户端进程（尽力而为，异步非阻塞）。 */
 export async function stopClient(options = {}) {
   const port = Number(options.mcpPort || process.env.EPOINT_MCP_PORT) || 9527;
-  const pids = clientProcessIds(options.clientDir || '', port);
+  const pids = await clientProcessIdsAsync(options.clientDir || '', port);
   for (const pid of pids) {
     try {
-      execFileSync('taskkill', ['/PID', String(pid), '/F', '/T'], { stdio: 'ignore', windowsHide: true });
+      await execFileAsync('taskkill', ['/PID', String(pid), '/F', '/T'], {
+        windowsHide: true,
+        timeout: 5000
+      });
     } catch {
       /* 忽略：可能权限不足或已退出 */
     }

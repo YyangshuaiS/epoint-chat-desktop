@@ -20,6 +20,8 @@ export function App() {
   const { loadList, selectTodo, setInvestPhase, setDebounce } = useWorkbenchStore();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const syncDoneTimerRef = useRef<number | null>(null);
+  const workbenchRefreshTimerRef = useRef<number | null>(null);
+  const oaRefreshTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -37,6 +39,38 @@ export function App() {
     loadList();
     useUpdaterStore.getState().loadState();
 
+    let pendingWorkbenchStatus = false;
+
+    const scheduleWorkbenchRefresh = (includeStatus = true) => {
+      if (includeStatus) {
+        pendingWorkbenchStatus = true;
+      }
+      if (workbenchRefreshTimerRef.current !== null) {
+        window.clearTimeout(workbenchRefreshTimerRef.current);
+      }
+      workbenchRefreshTimerRef.current = window.setTimeout(() => {
+        workbenchRefreshTimerRef.current = null;
+        const shouldRefreshStatus = pendingWorkbenchStatus;
+        pendingWorkbenchStatus = false;
+        if (shouldRefreshStatus) {
+          void refreshStatus();
+        }
+        void loadList();
+      }, 350);
+    };
+
+    const scheduleOaRefresh = () => {
+      if (useAppStore.getState().tab !== 'oa') return;
+      if (oaRefreshTimerRef.current !== null) {
+        window.clearTimeout(oaRefreshTimerRef.current);
+      }
+      oaRefreshTimerRef.current = window.setTimeout(() => {
+        oaRefreshTimerRef.current = null;
+        if (useAppStore.getState().tab !== 'oa') return;
+        void useOaStore.getState().refreshFromEvent();
+      }, 400);
+    };
+
     const unsub = subscribeEvents((event) => {
       if (event.type === 'sync:progress') {
         if (syncDoneTimerRef.current !== null) {
@@ -49,8 +83,7 @@ export function App() {
             syncDoneTimerRef.current = null;
             setSyncProgress(null);
           }, 1500);
-          refreshStatus();
-          loadList();
+          scheduleWorkbenchRefresh(true);
         }
       } else if (event.type === 'invest:phase') {
         const todoId = String(event.payload?.todoId || '');
@@ -83,13 +116,13 @@ export function App() {
         if (messageGuid) oa.selectMessage(messageGuid);
         oa.loadAll();
       } else if (event.type === 'oa:updated') {
-        useOaStore.getState().refreshFromEvent();
+        scheduleOaRefresh();
       } else if (event.type === 'oa:remind') {
         notify('info', `OA 提醒：${String(event.payload?.title || '有事项临期')}`);
-        useOaStore.getState().refreshFromEvent();
+        scheduleOaRefresh();
       } else if (event.type === 'oa:p0_alert') {
         notify('warning', `OA 紧急事项（P0）：${String(event.payload?.title || '请立即处理')}`);
-        useOaStore.getState().refreshFromEvent();
+        scheduleOaRefresh();
       } else if (event.type === 'oaWidget:state') {
         useOaStore.setState({ widgetState: event.payload as any });
       } else if (event.type === 'updater:status') {
@@ -102,14 +135,13 @@ export function App() {
         event.type === 'invest:round' ||
         event.type === 'invest:stopped'
       ) {
-        refreshStatus();
-        loadList();
         if (event.type === 'invest:concluded') {
           notify('success', '排查已得出结论，请查看详情');
         }
+        scheduleWorkbenchRefresh(true);
       } else if (event.type === 'invest:timeout') {
         notify('warning', '有排查追问已超 24 小时未收到回复');
-        loadList();
+        scheduleWorkbenchRefresh(false);
       }
     });
 
@@ -117,6 +149,14 @@ export function App() {
       if (syncDoneTimerRef.current !== null) {
         window.clearTimeout(syncDoneTimerRef.current);
         syncDoneTimerRef.current = null;
+      }
+      if (workbenchRefreshTimerRef.current !== null) {
+        window.clearTimeout(workbenchRefreshTimerRef.current);
+        workbenchRefreshTimerRef.current = null;
+      }
+      if (oaRefreshTimerRef.current !== null) {
+        window.clearTimeout(oaRefreshTimerRef.current);
+        oaRefreshTimerRef.current = null;
       }
       unsub();
     };
