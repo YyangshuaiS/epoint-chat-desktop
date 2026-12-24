@@ -5,7 +5,7 @@
 import { renameSync, unlinkSync, copyFileSync } from '../../scripts/patch-mcp/raw-fs.js';
 import { readAsar, writeAsar, readText, backupAsar, listBackups, exists } from '../../scripts/patch-mcp/asar.js';
 import { PATCHES, applyEdit } from '../../scripts/patch-mcp/patches.js';
-import { detectClient, inspectClientRunning, stopClient } from '../../scripts/patch-mcp/client-detect.js';
+import { detectClient, inspectClientRunning, stopClient, startClient } from '../../scripts/patch-mcp/client-detect.js';
 import { validateAsar } from '../../scripts/patch-mcp/validate.js';
 
 function normalizeEol(text: string) {
@@ -93,12 +93,16 @@ export async function applyPatch({
   if (!client) throw new Error('未找到 EpointMsg 客户端安装目录（需要 resources/app.asar）');
 
   const running = await inspectClientRunning({ clientDir: client.dir, mcpPort });
-  if (running.running && !dryRun) {
+  const wasRunning = running.running;
+  if (wasRunning && !dryRun) {
     if (!force) {
       throw new Error('EpointMsg 客户端正在运行中，请先退出客户端或勾选强制关闭后重试');
     }
     await stopClient({ clientDir: client.dir, mcpPort });
-    await new Promise((r) => setTimeout(r, 800));
+    const deadline = Date.now() + 6000;
+    while (Date.now() < deadline && (await inspectClientRunning({ clientDir: client.dir, mcpPort })).running) {
+      await new Promise((r) => setTimeout(r, 300));
+    }
   }
 
   const asar = readAsar(client.asar);
@@ -145,8 +149,8 @@ export async function applyPatch({
     const check = validateAsar(staging, {
       expectEntries: asar.entries.length,
       patchMarks: [
-        { file: '/src/modules/mcp/mcp-tools.js', marks: ["name: 'send_message'", 'mcp:send-message', "name: 'get_oa_message_types'", "name: 'get_oa_messages'", "name: 'open_oa_url'", "name: 'execute_oa_task_confirm'"] },
-        { file: '/src/modules/mcp/mcp.render.js', marks: ['sendMessageFromSDK', 'mcp:send-message', 'getOaMessageTypesFromSDK', 'getOaMessagesFromSDK', 'openOaUrlFromSDK', 'buildOaSsoUrlFromSDK'] },
+        { file: '/src/modules/mcp/mcp-tools.js', marks: ["name: 'send_message'", 'executePanelSendMessage', 'mcp:panel-send-message', "name: 'get_oa_message_types'", "name: 'get_oa_messages'", "name: 'open_oa_url'", "name: 'execute_oa_task_confirm'", "name: 'fetch_oa_mail_detail'"] },
+        { file: '/src/modules/mcp/mcp.render.js', marks: ['sendMessageFromSDK', 'mcp:panel-send-message', 'getOaMessageTypesFromSDK', 'getOaMessagesFromSDK', 'openOaUrlFromSDK', 'buildOaSsoUrlFromSDK'] },
         { file: '/src/modules/mcp/mcp-allowlist.js', marks: ['isSendAllowed', 'mcpSendAllowlist'] }
       ]
     });
@@ -162,13 +166,17 @@ export async function applyPatch({
     } catch {
       copyFileSync(staging, client.asar);
     }
+    const restarted = wasRunning ? startClient(client.dir) : { started: false, exe: '' };
     return {
       ok: true,
       dryRun: false,
       changed: overrides.size,
       backupPath,
+      restarted: restarted.started,
       logs,
-      message: '补丁已应用，重新启动 EpointMsg 客户端即可生效'
+      message: restarted.started
+        ? '补丁已应用，已自动重新启动 EpointMsg 客户端'
+        : '补丁已应用，重新启动 EpointMsg 客户端即可生效'
     };
   } finally {
     if (exists(staging)) {

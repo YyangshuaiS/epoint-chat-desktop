@@ -74,7 +74,7 @@ async function commandStatus() {
   for (const item of result) {
     const mark = item.state === 'applied' ? '✓' : '✗';
     if (item.state !== 'applied') allApplied = false;
-    console.log(`${mark} ${item.file} — ${item.state === 'applied' ? (item.upgrade ? '已打补丁（可升级到带发送白名单的版本）' : '已打补丁') : item.state === 'missing' ? item.detail : '未打补丁'}`);
+    console.log(`${mark} ${item.file} — ${item.state === 'applied' ? (item.upgrade ? '已打补丁（可升级到最新补丁版本）' : '已打补丁') : item.state === 'missing' ? item.detail : '未打补丁'}`);
   }
   console.log('');
   console.log(allApplied ? '结论：发送补丁已就绪，面板可以直接发送消息。' : '结论：还需要运行 apply.js 打补丁。');
@@ -115,7 +115,7 @@ async function commandApply(flags) {
     fail(`客户端版本与补丁不匹配：${result.filter((item) => item.state === 'missing').map((item) => item.file).join('、')} 不存在。`);
   }
 
-  const backup = flags.noBackup ? null : backupAsar(client.asar, client.dir);
+  const backup = flags.noBackup || flags.dryRun ? null : backupAsar(client.asar, client.dir);
   if (backup) console.log(`已备份：${backup}`);
 
   const asar = readAsar(client.asar);
@@ -168,8 +168,8 @@ async function commandApply(flags) {
     const validation = validateAsar(tempPath, {
       expectEntries: asar.entries.length,
       patchMarks: [
-        { file: '/src/modules/mcp/mcp-tools.js', marks: ["name: 'send_message'", 'mcp:send-message'] },
-        { file: '/src/modules/mcp/mcp.render.js', marks: ['sendMessageFromSDK', 'mcp:send-message'] },
+        { file: '/src/modules/mcp/mcp-tools.js', marks: ["name: 'send_message'", 'executePanelSendMessage', 'mcp:panel-send-message'] },
+        { file: '/src/modules/mcp/mcp.render.js', marks: ['sendMessageFromSDK', 'mcp:panel-send-message'] },
         { file: '/src/modules/mcp/mcp-allowlist.js', marks: ['isSendAllowed', 'mcpSendAllowlist'] }
       ]
     });

@@ -74,6 +74,20 @@ export function createApi(deps) {
       return digest.listMessages(args || {});
     },
 
+    async searchRemoteMessages(args) {
+      const kw = String((args && args.keyword) || '').trim();
+      if (!kw) return { items: [], page: 1, hasMore: false };
+      if (!bridge || typeof bridge.searchMessages !== 'function') {
+        throw new Error('MCP 桥接未初始化');
+      }
+      return bridge.searchMessages({
+        keyword: kw,
+        conversationType: args && args.conversationType ? Number(args.conversationType) : undefined,
+        targetId: args && args.targetId ? String(args.targetId) : undefined,
+        page: clamp(Number(args && args.page), 1, 100, 1)
+      });
+    },
+
     async exportMessages(args) {
       return digest.export(args || {}, (args && args.format) || 'markdown', dataDir(config.dataDir));
     },

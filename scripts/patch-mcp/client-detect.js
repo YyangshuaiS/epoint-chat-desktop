@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /** 客户端定位与进程检测（patch-mcp 共用）。 */
-import { existsSync, statSync } from './raw-fs.js';
+import { existsSync, statSync, readdirSync } from './raw-fs.js';
 import { dirname, join, normalize } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { connect } from 'node:net';
 
 const CANDIDATES = [
@@ -131,7 +131,7 @@ function clientProcessIds(clientDir = '', mcpPort = Number(process.env.EPOINT_MC
     '} catch {}',
     `try { Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | ForEach-Object { if ($_.OwningProcess -gt 0) { $ids.Add([int]$_.OwningProcess) } } } catch {}`,
     '$ids | Select-Object -Unique'
-  ].join('; ');
+  ].join('\n');
   try {
     const out = execFileSync('powershell', ['-NoProfile', '-Command', script], {
       encoding: 'utf8',
@@ -169,6 +169,41 @@ export async function stopClient(options = {}) {
     }
   }
   return pids;
+}
+
+/** 查找客户端主程序 exe（排除 Uninstall/unins 卸载程序）。 */
+export function findClientExecutable(clientDir) {
+  if (!clientDir) return '';
+  try {
+    const entries = readdirSync(clientDir);
+    const exes = entries.filter((name) => /\.exe$/i.test(name) && !/^unins/i.test(name));
+    if (!exes.length) return '';
+    const preferred =
+      exes.find((name) => /新点即时通讯\.exe$/i.test(name)) ||
+      exes.find((name) => /epointmsg\.exe$/i.test(name)) ||
+      exes[0];
+    return join(clientDir, preferred);
+  } catch {
+    return '';
+  }
+}
+
+/** 重新启动客户端进程（独立进程，不随当前进程退出）。 */
+export function startClient(clientDir) {
+  const exe = findClientExecutable(clientDir);
+  if (!exe || !existsSync(exe)) return { started: false, exe: '' };
+  try {
+    const child = spawn(exe, [], {
+      cwd: clientDir,
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false
+    });
+    child.unref();
+    return { started: true, exe };
+  } catch {
+    return { started: false, exe };
+  }
 }
 
 /** 同步版本的简单判断（供旧调用点使用）。 */

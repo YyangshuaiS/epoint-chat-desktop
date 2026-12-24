@@ -33,6 +33,12 @@ export function MessagesView() {
   const [to, setTo] = useState(todayStr(0));
   const [convType, setConvType] = useState<'all' | '1' | '3'>('all');
   const [keyword, setKeyword] = useState('');
+  const [searchScope, setSearchScope] = useState<'local' | 'remote'>('local');
+  const [remoteItems, setRemoteItems] = useState<any[]>([]);
+  const [remotePage, setRemotePage] = useState(1);
+  const [remoteHasMore, setRemoteHasMore] = useState(false);
+  const [remoteLoading, setRemoteLoading] = useState(false);
+  const [selectedRemote, setSelectedRemote] = useState<any | null>(null);
   const [conversations, setConversations] = useState<any[]>([]);
   const [selectedId, setSelectedId] = useState('');
   const [messages, setMessages] = useState<any[]>([]);
@@ -137,6 +143,36 @@ export function MessagesView() {
     }
   };
 
+  const runRemoteSearch = async (page = 1, append = false, typeOverride?: 'all' | '1' | '3') => {
+    const kw = keyword.trim();
+    if (!kw) {
+      setRemoteItems([]);
+      setRemoteHasMore(false);
+      setSelectedRemote(null);
+      return;
+    }
+    setRemoteLoading(true);
+    const activeType = typeOverride ?? convType;
+    try {
+      const res = await invoke<any>('searchRemoteMessages', {
+        keyword: kw,
+        conversationType: activeType === 'all' ? undefined : Number(activeType),
+        page
+      });
+      const list = Array.isArray(res?.items) ? res.items : [];
+      setRemoteItems((prev) => (append ? [...prev, ...list] : list));
+      setRemotePage(Number(res?.page || page));
+      setRemoteHasMore(Boolean(res?.hasMore));
+      if (!append) {
+        setSelectedRemote(list[0] || null);
+      }
+    } catch (e) {
+      notify('error', `MSG 全量检索失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setRemoteLoading(false);
+    }
+  };
+
   useEffect(() => {
     loadConversations();
   }, []);
@@ -171,13 +207,48 @@ export function MessagesView() {
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
       >
         <div className="p-3 border-b space-y-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
-          <div className="relative">
+          <div className="flex items-center gap-1 p-0.5 rounded-md border" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+            <button
+              onClick={() => setSearchScope('local')}
+              className="flex-1 h-6 rounded text-[11px] cursor-pointer transition-colors"
+              style={{
+                backgroundColor: searchScope === 'local' ? 'var(--bg-surface)' : 'transparent',
+                color: searchScope === 'local' ? 'var(--text-primary)' : 'var(--text-muted)',
+                fontWeight: searchScope === 'local' ? 600 : 400
+              }}
+            >
+              已同步会话
+            </button>
+            <button
+              onClick={() => {
+                setSearchScope('remote');
+                if (keyword.trim() && !remoteItems.length) {
+                  runRemoteSearch(1, false);
+                }
+              }}
+              className="flex-1 h-6 rounded text-[11px] cursor-pointer transition-colors"
+              style={{
+                backgroundColor: searchScope === 'remote' ? 'var(--brand-soft)' : 'transparent',
+                color: searchScope === 'remote' ? 'var(--brand)' : 'var(--text-muted)',
+                fontWeight: searchScope === 'remote' ? 600 : 400
+              }}
+            >
+              MSG 全量搜
+            </button>
+          </div>
+
+          <div className="relative flex gap-1.5">
             <Search className="w-3.5 h-3.5 absolute left-2.5 top-2" style={{ color: 'var(--text-muted)' }} />
             <input
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && loadConversations()}
-              placeholder="搜索联系人、群名或消息内容..."
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  if (searchScope === 'remote') runRemoteSearch(1, false);
+                  else loadConversations();
+                }
+              }}
+              placeholder={searchScope === 'remote' ? '输入关键词搜 MSG 本地全量记录...' : '搜索联系人、群名或消息内容...'}
               className="w-full h-7 pl-8 pr-2.5 rounded-md border text-[12px] outline-none focus:border-[var(--brand)]"
               style={{
                 backgroundColor: 'var(--bg-elevated)',
@@ -185,66 +256,84 @@ export function MessagesView() {
                 color: 'var(--text-primary)'
               }}
             />
-          </div>
-
-          <div className="flex items-center justify-between gap-1">
-            <div className="flex gap-1">
-              {[
-                { label: '今天', days: 0 },
-                { label: '近3天', days: 3 },
-                { label: '近7天', days: 7 },
-                { label: '近30天', days: 30 }
-              ].map((p) => (
-                <button
-                  key={p.days}
-                  onClick={() => applyPreset(p.days)}
-                  className="px-2 py-0.5 rounded text-[11px] cursor-pointer transition-colors"
-                  style={{
-                    backgroundColor: presetDays === p.days ? 'var(--brand-soft)' : 'var(--bg-elevated)',
-                    color: presetDays === p.days ? 'var(--brand)' : 'var(--text-secondary)',
-                    fontWeight: presetDays === p.days ? 600 : 400
-                  }}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-            <button
-              onClick={() => setPresetDays((v) => (v === 'custom' ? 7 : 'custom'))}
-              title="自定义日期范围"
-              className="p-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer"
-              style={{ color: presetDays === 'custom' ? 'var(--brand)' : 'var(--text-muted)' }}
-            >
-              <Calendar className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {presetDays === 'custom' ? (
-            <div className="flex items-center gap-1.5 text-[11px]">
-              <input
-                type="date"
-                value={from}
-                onChange={(e) => setFrom(e.target.value)}
-                className="flex-1 min-w-0 h-6 px-1.5 rounded border"
-                style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
-              />
-              <span style={{ color: 'var(--text-muted)' }}>-</span>
-              <input
-                type="date"
-                value={to}
-                onChange={(e) => setTo(e.target.value)}
-                className="flex-1 min-w-0 h-6 px-1.5 rounded border"
-                style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
-              />
+            {searchScope === 'remote' ? (
               <button
-                onClick={() => loadConversations()}
-                className="px-2 h-6 rounded text-white cursor-pointer"
+                onClick={() => runRemoteSearch(1, false)}
+                disabled={remoteLoading}
+                className="px-2.5 h-7 rounded-md text-[11px] text-white shrink-0 cursor-pointer disabled:opacity-50"
                 style={{ backgroundColor: 'var(--brand)' }}
               >
-                查
+                {remoteLoading ? '...' : '搜'}
               </button>
+            ) : null}
+          </div>
+
+          {searchScope === 'local' ? (
+            <>
+              <div className="flex items-center justify-between gap-1">
+                <div className="flex gap-1">
+                  {[
+                    { label: '今天', days: 0 },
+                    { label: '近3天', days: 3 },
+                    { label: '近7天', days: 7 },
+                    { label: '近30天', days: 30 }
+                  ].map((p) => (
+                    <button
+                      key={p.days}
+                      onClick={() => applyPreset(p.days)}
+                      className="px-2 py-0.5 rounded text-[11px] cursor-pointer transition-colors"
+                      style={{
+                        backgroundColor: presetDays === p.days ? 'var(--brand-soft)' : 'var(--bg-elevated)',
+                        color: presetDays === p.days ? 'var(--brand)' : 'var(--text-secondary)',
+                        fontWeight: presetDays === p.days ? 600 : 400
+                      }}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  onClick={() => setPresetDays((v) => (v === 'custom' ? 7 : 'custom'))}
+                  title="自定义日期范围"
+                  className="p-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer"
+                  style={{ color: presetDays === 'custom' ? 'var(--brand)' : 'var(--text-muted)' }}
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {presetDays === 'custom' ? (
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  <input
+                    type="date"
+                    value={from}
+                    onChange={(e) => setFrom(e.target.value)}
+                    className="flex-1 min-w-0 h-6 px-1.5 rounded border"
+                    style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                  />
+                  <span style={{ color: 'var(--text-muted)' }}>-</span>
+                  <input
+                    type="date"
+                    value={to}
+                    onChange={(e) => setTo(e.target.value)}
+                    className="flex-1 min-w-0 h-6 px-1.5 rounded border"
+                    style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                  />
+                  <button
+                    onClick={() => loadConversations()}
+                    className="px-2 h-6 rounded text-white cursor-pointer"
+                    style={{ backgroundColor: 'var(--brand)' }}
+                  >
+                    查
+                  </button>
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              直连 MSG 原生检索，可查本地更早全量聊天与文件名
             </div>
-          ) : null}
+          )}
 
           <div className="flex items-center gap-1">
             {[
@@ -256,7 +345,11 @@ export function MessagesView() {
                 key={t.id}
                 onClick={() => {
                   setConvType(t.id);
-                  loadConversations({ typeOverride: t.id });
+                  if (searchScope === 'remote') {
+                    if (keyword.trim()) runRemoteSearch(1, false, t.id);
+                  } else {
+                    loadConversations({ typeOverride: t.id });
+                  }
                 }}
                 className="flex-1 h-6 rounded text-[11px] cursor-pointer transition-colors"
                 style={{
@@ -272,7 +365,55 @@ export function MessagesView() {
         </div>
 
         <div className="flex-1 overflow-y-auto divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-          {!conversations.length ? (
+          {searchScope === 'remote' ? (
+            !remoteItems.length ? (
+              <div className="p-8 text-center text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                {remoteLoading ? '正在检索 MSG 本地聊天库...' : keyword.trim() ? '未命中相关聊天记录' : '输入关键词后按回车检索'}
+              </div>
+            ) : (
+              <>
+                {remoteItems.map((item, idx) => {
+                  const active = selectedRemote === item;
+                  const title = item.title || item.targetId || '未命名会话';
+                  return (
+                    <div
+                      key={`${item.messageUId || idx}-${idx}`}
+                      onClick={() => setSelectedRemote(item)}
+                      className="px-3 py-2.5 cursor-pointer hover:bg-[var(--bg-hover)] transition-colors space-y-1"
+                      style={{ backgroundColor: active ? 'var(--brand-soft)' : 'transparent' }}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="font-medium text-[12px] truncate" style={{ color: 'var(--text-primary)' }}>
+                          {title}
+                        </span>
+                        <span className="text-[10px] shrink-0" style={{ color: 'var(--text-muted)' }}>
+                          {item.sentTime || ''}
+                        </span>
+                      </div>
+                      <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                        {Number(item.conversationType) === 3 ? '群聊' : '私聊'} · {item.sender || '未知发言人'}
+                      </div>
+                      <div className="text-[11px] line-clamp-2 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                        {item.text || ''}
+                      </div>
+                    </div>
+                  );
+                })}
+                {remoteHasMore ? (
+                  <div className="p-2.5 text-center">
+                    <button
+                      onClick={() => runRemoteSearch(remotePage + 1, true)}
+                      disabled={remoteLoading}
+                      className="px-3 py-1 rounded border text-[11px] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50"
+                      style={{ borderColor: 'var(--border-subtle)', color: 'var(--brand)' }}
+                    >
+                      {remoteLoading ? '加载中...' : '加载更多命中'}
+                    </button>
+                  </div>
+                ) : null}
+              </>
+            )
+          ) : !conversations.length ? (
             <div className="p-8 text-center text-[12px]" style={{ color: 'var(--text-muted)' }}>
               {loading ? '正在加载会话...' : '当前条件暂无会话消息'}
             </div>
@@ -335,7 +476,46 @@ export function MessagesView() {
 
       {/* 右侧 IM 聊天主区 */}
       <main className="flex-1 min-w-0 flex flex-col" style={{ backgroundColor: 'var(--bg-base)' }}>
-        {!currentConv ? (
+        {searchScope === 'remote' ? (
+          !selectedRemote ? (
+            <div className="flex-1 flex flex-col items-center justify-center gap-2" style={{ color: 'var(--text-muted)' }}>
+              <Search className="w-8 h-8 opacity-35" />
+              <div className="text-[13px]">在左侧输入关键词检索 MSG 全量聊天记录</div>
+            </div>
+          ) : (
+            <div className="flex-1 overflow-y-auto p-6">
+              <div
+                className="max-w-3xl mx-auto rounded-xl border p-5 space-y-3"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="flex items-center justify-between gap-3 border-b pb-3" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[15px] truncate" style={{ color: 'var(--text-primary)' }}>
+                      {selectedRemote.title || selectedRemote.targetId}
+                    </div>
+                    <div className="text-[12px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                      {Number(selectedRemote.conversationType) === 3 ? '群聊' : '私聊'} · 发言人：{selectedRemote.sender || '未知'} · {selectedRemote.sentTime || ''}
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      const cid = `${selectedRemote.conversationType}_${selectedRemote.targetId}`;
+                      setSearchScope('local');
+                      loadMessages(cid);
+                    }}
+                    className="px-2.5 h-7 rounded border text-[12px] hover:bg-[var(--bg-hover)] shrink-0 cursor-pointer"
+                    style={{ borderColor: 'var(--border-subtle)', color: 'var(--brand)' }}
+                  >
+                    定位到本地会话
+                  </button>
+                </div>
+                <div className="whitespace-pre-wrap text-[13px] leading-relaxed" style={{ color: 'var(--text-primary)' }}>
+                  {selectedRemote.text || ''}
+                </div>
+              </div>
+            </div>
+          )
+        ) : !currentConv ? (
           <div className="flex-1 flex flex-col items-center justify-center gap-2" style={{ color: 'var(--text-muted)' }}>
             <MessageSquare className="w-8 h-8 opacity-35" />
             <div className="text-[13px]">从左侧选择一个会话查看聊天记录</div>

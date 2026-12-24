@@ -24,18 +24,18 @@ export const TOOL_DEFINITION = `        {
 `;
 
 export const EXECUTE_CASE = `        case 'send_message':
-            return executeSendMessage(args);
+            return executePanelSendMessage(args);
 `;
 
-export const REPLY_CHANNEL = `        'mcp:send-message-reply',
+export const REPLY_CHANNEL = `        'mcp:panel-send-message-reply',
 `;
 
 export const EXECUTE_FUNCTION = `/**
- * 执行发送消息
+ * 执行工作台发送消息（独立函数名与独立 IPC 通道，避免与官方原生 request_message_confirmation / executeSendMessage / mcp:send-message 冲突）
  * 走 v2 兼容层 RongIMLib.RongIMClient.getInstance().sendMessage，
  * 不走业务层 RongIM.dataModel.Message.send（会触发好友校验并返回 lib-35005）。
  */
-async function executeSendMessage(args) {
+async function executePanelSendMessage(args) {
     const { conversationType, targetId, text, markAi, idempotencyKey } = args || {};
     if (!conversationType || !targetId) {
         throw new Error('conversationType 和 targetId 为必填参数');
@@ -53,7 +53,7 @@ async function executeSendMessage(args) {
         throw new Error('TARGET_NOT_ALLOWED: 目标会话不在 mcpSendAllowlist 内');
     }
     writeLog(INFO, \`发送消息：conversationType=\${conversationType}, targetId=\${targetId}, len=\${body.length}\`);
-    return ipcCall('mcp:send-message', {
+    return ipcCall('mcp:panel-send-message', {
         conversationType: Number(conversationType),
         targetId: String(targetId),
         text: body,
@@ -64,7 +64,7 @@ async function executeSendMessage(args) {
 
 `;
 
-export const EXPORT_FUNCTION = `    executeSendMessage,
+export const EXPORT_FUNCTION = `    executePanelSendMessage,
 `;
 
 // ---------------- OA 消息中心只读工具（方案 A，桌面端不接触 token） ----------------
@@ -628,11 +628,11 @@ export const OA_MAIL_DETAIL_EXPORT = `    executeFetchOaMailDetail,
 
 // ---------------- render 侧 ----------------
 
-export const RENDER_HANDLER = `    // 监听发送消息请求
-    ipcRenderer.on('mcp:send-message', (event, params) => {
+export const RENDER_HANDLER = `    // 监听工作台发送消息请求（独立通道，避免与官方 mcp:send-message 冲突）
+    ipcRenderer.on('mcp:panel-send-message', (event, params) => {
         sendMessageFromSDK(params)
-            .then((data) => reply('mcp:send-message', data, params))
-            .catch((err) => replyError('mcp:send-message', err, params));
+            .then((data) => reply('mcp:panel-send-message', data, params))
+            .catch((err) => replyError('mcp:panel-send-message', err, params));
     });
 `;
 
@@ -980,8 +980,12 @@ const CONTACT_REPLY_BLOCK = `    ipcRenderer.on('mcp:search-contacts', (event, p
 export const PATCHES = [
   {
     file: '/src/modules/mcp/mcp-tools.js',
-    applied: (text) => text.includes("name: 'send_message'") && text.includes('mcp:send-message'),
+    applied: (text) => text.includes("name: 'send_message'") && text.includes('mcp:panel-send-message'),
     upgraded: (text) =>
+      text.includes('async function executePanelSendMessage(') &&
+      text.includes('return executePanelSendMessage(args);') &&
+      text.includes('mcp:panel-send-message') &&
+      text.includes("'mcp:panel-send-message-reply'") &&
       text.includes('isSendAllowed(conversationType, targetId)') &&
       text.includes("name: 'get_oa_message_types'") &&
       text.includes("name: 'get_oa_messages'") &&
@@ -993,18 +997,24 @@ export const PATCHES = [
       { name: 'OA 工具定义', find: '    ];\n}\n\n/**\n * 执行 MCP 工具', before: OA_TOOL_DEFINITIONS, skipIf: "name: 'get_oa_message_types'" },
       { name: 'OA 自动接收工具定义', find: '    ];\n}\n\n/**\n * 执行 MCP 工具', before: OA_TASK_CONFIRM_TOOL_DEF, skipIf: "name: 'execute_oa_task_confirm'" },
       { name: 'OA 邮件详情工具定义', find: '    ];\n}\n\n/**\n * 执行 MCP 工具', before: OA_MAIL_DETAIL_TOOL_DEF, skipIf: "name: 'fetch_oa_mail_detail'" },
+      {
+        name: '修复发送分支撞名',
+        find: "        case 'send_message':\n            return executeSendMessage(args);\n",
+        replace: EXECUTE_CASE,
+        optional: true
+      },
       { name: '执行分支', find: "        case 'search_contacts':\n            return executeSearchContacts(args);\n", after: EXECUTE_CASE, skipIf: "case 'send_message':" },
       { name: 'OA 执行分支', find: "        case 'search_contacts':\n            return executeSearchContacts(args);\n", after: OA_EXECUTE_CASES, skipIf: "case 'get_oa_message_types':" },
       { name: 'OA 自动接收执行分支', find: "        case 'search_contacts':\n            return executeSearchContacts(args);\n", after: OA_TASK_CONFIRM_CASE, skipIf: "case 'execute_oa_task_confirm':" },
       { name: 'OA 邮件详情执行分支', find: "        case 'search_contacts':\n            return executeSearchContacts(args);\n", after: OA_MAIL_DETAIL_CASE, skipIf: "case 'fetch_oa_mail_detail':" },
-      { name: 'IPC 回复通道', find: "        'mcp:search-contacts-reply',\n", after: REPLY_CHANNEL, skipIf: "'mcp:send-message-reply'" },
+      { name: 'IPC 回复通道', find: "        'mcp:search-contacts-reply',\n", after: REPLY_CHANNEL, skipIf: "'mcp:panel-send-message-reply'" },
       { name: 'OA IPC 回复通道', find: "        'mcp:search-contacts-reply',\n", after: OA_REPLY_CHANNELS, skipIf: "'mcp:oa-types-reply'" },
       { name: 'OA 自动接收回复通道', find: "        'mcp:search-contacts-reply',\n", after: OA_TASK_CONFIRM_REPLY, skipIf: "'mcp:oa-sso-url-reply'" },
-      { name: '发送函数', find: '/**\n * 执行搜索联系人/群组\n */', before: EXECUTE_FUNCTION, skipIf: 'async function executeSendMessage(' },
+      { name: '发送函数', find: '/**\n * 执行搜索联系人/群组\n */', before: EXECUTE_FUNCTION, skipIf: 'async function executePanelSendMessage(' },
       { name: 'OA 工具函数', find: '/**\n * 执行搜索联系人/群组\n */', before: OA_EXECUTE_FUNCTIONS, skipIf: 'async function executeGetOaMessageTypes(' },
       { name: 'OA 自动接收函数', find: '/**\n * 执行搜索联系人/群组\n */', before: OA_TASK_CONFIRM_FUNCTION, skipIf: 'async function executeOaTaskConfirm(' },
       { name: 'OA 邮件详情函数', find: '/**\n * 执行搜索联系人/群组\n */', before: OA_MAIL_DETAIL_FUNCTION, skipIf: 'async function executeFetchOaMailDetail(' },
-      { name: '导出', find: '    initIpcReplyListener,\n', after: EXPORT_FUNCTION, skipIf: '    executeSendMessage,' },
+      { name: '导出', find: '    initIpcReplyListener,\n', after: EXPORT_FUNCTION, skipIf: '    executePanelSendMessage,' },
       { name: 'OA 导出', find: '    initIpcReplyListener,\n', after: OA_EXPORT_FUNCTIONS, skipIf: '    executeGetOaMessageTypes,' },
       { name: 'OA 自动接收导出', find: '    initIpcReplyListener,\n', after: OA_TASK_CONFIRM_EXPORT, skipIf: '    executeOaTaskConfirm,' },
       { name: 'OA 邮件详情导出', find: '    initIpcReplyListener,\n', after: OA_MAIL_DETAIL_EXPORT, skipIf: '    executeFetchOaMailDetail,' }
@@ -1012,15 +1022,16 @@ export const PATCHES = [
   },
   {
     file: '/src/modules/mcp/mcp.render.js',
-    applied: (text) => text.includes('mcp:send-message') && text.includes('sendMessageFromSDK'),
+    applied: (text) => text.includes('mcp:panel-send-message') && text.includes('sendMessageFromSDK'),
     upgraded: (text) =>
+      text.includes('mcp:panel-send-message') &&
       text.includes('pushLocalEcho') &&
       text.includes('getOaMessageTypesFromSDK') &&
       text.includes('getOaMessagesFromSDK') &&
       text.includes('openOaUrlFromSDK') &&
       text.includes('buildOaSsoUrlFromSDK'),
     edits: [
-      { name: 'IPC 监听', find: CONTACT_REPLY_BLOCK, after: `\n${RENDER_HANDLER}`, skipIf: "ipcRenderer.on('mcp:send-message'" },
+      { name: 'IPC 监听', find: CONTACT_REPLY_BLOCK, after: `\n${RENDER_HANDLER}`, skipIf: "ipcRenderer.on('mcp:panel-send-message'" },
       { name: 'OA IPC 监听', find: CONTACT_REPLY_BLOCK, after: `\n${OA_RENDER_HANDLERS}`, skipIf: "ipcRenderer.on('mcp:oa-types'" },
       { name: 'OA SSO IPC 监听', find: CONTACT_REPLY_BLOCK, after: `\n${OA_SSO_RENDER_HANDLER}`, skipIf: "ipcRenderer.on('mcp:oa-sso-url'" },
       { name: '发送实现', find: 'function getProfileFromSDK(params) {', before: RENDER_FUNCTION, skipIf: 'function sendMessageFromSDK(' },
@@ -1041,16 +1052,20 @@ export const PATCHES = [
   }
 ];
 
-/** 在文本上应用一条改动（支持 skipIf 幂等跳过，避免二次升级重复注入）。 */
+/** 在文本上应用一条改动（支持 skipIf 幂等跳过、replace 原地替换与 optional 可选迁移）。 */
 export function applyEdit(text, edit) {
   if (edit.skipIf) {
     const already = typeof edit.skipIf === 'function' ? edit.skipIf(text) : text.includes(edit.skipIf);
     if (already) return { ok: true, text, skipped: true };
   }
   const index = text.indexOf(edit.find);
-  if (index === -1) return { ok: false };
+  if (index === -1) {
+    if (edit.optional) return { ok: true, text, skipped: true };
+    return { ok: false };
+  }
   const head = text.slice(0, index);
   const tail = text.slice(index + edit.find.length);
-  const next = `${head}${edit.before || ''}${edit.find}${edit.after || ''}${tail}`;
+  const middle = edit.replace !== undefined ? edit.replace : `${edit.before || ''}${edit.find}${edit.after || ''}`;
+  const next = `${head}${middle}${tail}`;
   return { ok: true, text: next, skipped: false };
 }

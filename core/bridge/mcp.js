@@ -138,6 +138,51 @@ export class McpBridge {
     return extractList(data);
   }
 
+  /** 官方原生工具：全量检索 MSG 本地聊天记录（免补丁，离线可查）。 */
+  async searchMessages({ keyword, conversationType, targetId, page = 1 } = {}) {
+    const kw = String(keyword || '').trim();
+    if (!kw) return { items: [], page: 1, hasMore: false };
+    const args = {
+      keyword: kw.slice(0, 100),
+      page: Math.min(Math.max(Number(page) || 1, 1), 100)
+    };
+    const convType = Number(conversationType);
+    if (convType === 1 || convType === 3) {
+      args.conversationType = convType;
+    }
+    if (targetId && args.conversationType) {
+      args.targetId = String(targetId).trim().slice(0, 128);
+    }
+    const data = await this.callTool('search_messages', args, 30000);
+    const items = extractList(data);
+    return {
+      items,
+      page: Number((data && data.page) || args.page),
+      hasMore: Boolean(data && data.hasMore)
+    };
+  }
+
+  /** 官方原生工具：按关键词搜索联系人/群组（免补丁）。 */
+  async searchContacts(keyword) {
+    const kw = String(keyword || '').trim();
+    if (!kw) return [];
+    const data = await this.callTool('search_contacts', { keyword: kw }, 20000);
+    return extractList(data);
+  }
+
+  /** 官方原生工具：在 MSG 客户端拉起本地发送确认框，由用户人工确认后发送（免补丁，<=1000 字）。 */
+  async requestMessageConfirmation({ conversationType, targetId, content }) {
+    return this.callTool(
+      'request_message_confirmation',
+      {
+        conversationType: Number(conversationType),
+        targetId: String(targetId),
+        content: String(content || '')
+      },
+      65000
+    );
+  }
+
   /** 发送消息（需客户端已打发送补丁；未打补丁时返回明确错误）。 */
   async sendMessage(payload) {
     return this.callTool('send_message', payload, 30000);

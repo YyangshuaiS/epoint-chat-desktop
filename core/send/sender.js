@@ -192,13 +192,49 @@ export class Sender {
 
       // 标注由 Host 统一追加，客户端侧不再重复追加（markAi:false）
       const finalText = body.includes('本消息由 AI 助手代发') ? body : `${body}\n\n—— 本消息由 AI 助手代发`;
-      const response = await this.bridge.sendMessage({
-        conversationType: Number(conversationType),
-        targetId: String(targetId),
-        text: finalText,
-        markAi: false,
-        idempotencyKey
-      });
+      let response;
+      let via = 'patch_send_message';
+      try {
+        response = await this.bridge.sendMessage({
+          conversationType: Number(conversationType),
+          targetId: String(targetId),
+          text: finalText,
+          markAi: false,
+          idempotencyKey
+        });
+      } catch (sendError) {
+        const errMsg = sendError instanceof Error ? sendError.message : String(sendError);
+        const missingPatchTool = /unknown tool|send_message/i.test(errMsg) && /unknown|not found|不支持/i.test(errMsg);
+        const canFallbackNative =
+          missingPatchTool &&
+          kind === 'manual' &&
+          typeof this.bridge.requestMessageConfirmation === 'function' &&
+          finalText.length <= 1000;
+        if (!canFallbackNative) {
+          throw sendError;
+        }
+        // 未打客户端补丁时，人工发送降级到新版 MSG 原生确认弹窗工具（≤1000 字）
+        const nativeRes = await this.bridge.requestMessageConfirmation({
+          conversationType: Number(conversationType),
+          targetId: String(targetId),
+          content: finalText
+        });
+        if (nativeRes && nativeRes.status === 'cancelled') {
+          this.audit('send.cancelled', idempotencyKey, { kind, conversationId, via: 'native_confirmation' }, 'skip');
+          return {
+            ok: false,
+            code: 'CANCELLED',
+            message: nativeRes.message || '已在 MSG 确认框中取消或超时未发送'
+          };
+        }
+        via = 'native_confirmation';
+        response = {
+          ok: true,
+          messageUId: (nativeRes && (nativeRes.messageUId || nativeRes.uId)) || '',
+          messageId: Number((nativeRes && nativeRes.messageId) || 0),
+          sentTime: (nativeRes && nativeRes.sentTime) || Date.now()
+        };
+      }
       if (response && response.ok === false) {
         this.audit('send.fail', idempotencyKey, { kind, conversationId, code: response.code, message: response.message }, 'fail');
         return { ok: false, code: response.code || 'SEND_FAILED', message: response.message || '发送失败' };
@@ -219,6 +255,7 @@ export class Sender {
       }
       this.audit('send.ok', idempotencyKey, {
         kind,
+        via,
         conversationId,
         messageUId: messageUid,
         messageId,
@@ -226,6 +263,7 @@ export class Sender {
       }, 'ok');
       return {
         ok: true,
+        via,
         messageUId: messageUid,
         messageId,
         sentTime: (response && response.sentTime) || Date.now()
