@@ -1,5 +1,20 @@
 # 更新日志
 
+## v0.3.6 (2026-12-24)
+
+### 问题修复
+- **修复新版 EpointMsg 客户端升级后补丁撞名与发送失败问题**：
+  - 新版 EpointMsg 原生新增带确认弹窗的 `request_message_confirmation` 工具，占用了同名函数 `executeSendMessage` 与 IPC 通道 `mcp:send-message`，导致旧补丁升级死循环提示「可升级」且工作台发送消息报错。
+  - 将工作台补丁的发送函数与 IPC 通道独立隔离为 `executePanelSendMessage` 与 `mcp:panel-send-message` / `mcp:panel-send-message-reply`，与官方原生工具完全共存；支持对已打过旧版冲突补丁的客户端一键原地升级修复。
+- **修复一键打补丁/升级补丁时 MSG 未自动退出重启的问题**：
+  - 修复 `client-detect.js` 中多行 PowerShell 进程探测脚本拼接语法错误（此前导致 `stopClient` 无法查杀 MSG 进程）；
+  - 升级补丁时自动等待客户端完全退出释放文件锁，写入校验通过后自动重新拉起「新点即时通讯」。
+
+### 功能增强
+- **接入新版 MSG 原生 MCP 全量消息检索与免补丁发送兜底**：
+  - 在「消息整理」页左侧新增**「已同步会话 / MSG 全量搜」**切换，直连 MSG 原生 `search_messages` 检索本地全量历史聊天记录与文件名（离线可查、支持翻页与定位本地会话）。
+  - 人工发送消息在客户端未打发送补丁且正文不超过 1000 字时，自动降级调用新版 MSG 原生 `request_message_confirmation` 拉起客户端确认框完成发送。
+
 ## v0.3.5 (2026-12-23)
 
 ### 新功能
