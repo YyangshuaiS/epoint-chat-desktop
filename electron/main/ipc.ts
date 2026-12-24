@@ -2,11 +2,12 @@
  * Main ↔ Renderer IPC 分发与实时事件推送。
  */
 import { randomUUID } from 'node:crypto';
-import { ipcMain, dialog, shell, BrowserWindow } from 'electron';
+import { app, ipcMain, dialog, shell, BrowserWindow } from 'electron';
 import type { DesktopRuntime } from './bootstrap.js';
 import { openCodeLocation } from './ide-opener.js';
 import { inspectPatch, applyPatch, revertPatch } from './patch-service.js';
-import { readFileSync } from 'node:fs';
+import { getDiagnosticsLogInfo, buildDiagnosticsReport } from './diagnostics.js';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { extname, isAbsolute, relative, resolve } from 'node:path';
 import { detectAgentCwd, resolveAgentCwd } from '../../core/agents/project-cwd.js';
 import { scanAgents, readAgentFile } from '../../core/agents/discover.js';
@@ -263,22 +264,99 @@ export function registerIpc({
     'patch.inspect': (args) =>
       inspectPatch(
         args.clientDir ? String(args.clientDir) : String(runtime.config.clientDir || ''),
-        Number(runtime.config.mcpPort) || 9527
+        Number(runtime.config.mcpPort) || 9527,
+        String(runtime.config.settingPath || '')
       ),
 
-    'patch.apply': (args) =>
-      applyPatch({
-        configuredDir: args.clientDir ? String(args.clientDir) : String(runtime.config.clientDir || ''),
-        mcpPort: Number(runtime.config.mcpPort) || 9527,
-        dryRun: Boolean(args.dryRun),
-        force: Boolean(args.force)
-      }),
+    'patch.apply': async (args) => {
+      const targetDir = args.clientDir ? String(args.clientDir) : String(runtime.config.clientDir || '');
+      const dryRun = Boolean(args.dryRun);
+      const force = Boolean(args.force);
+      runtime.logger.info(`[patch] 开始${dryRun ? '演练校验' : '应用/升级补丁'}（dir=${targetDir || '自动探测'}, force=${force}）`);
+      try {
+        const res = await applyPatch({
+          configuredDir: targetDir,
+          mcpPort: Number(runtime.config.mcpPort) || 9527,
+          settingPath: String(runtime.config.settingPath || ''),
+          dryRun,
+          force
+        });
+        runtime.logger.info(`[patch] 完成：${res.message}`, res.logs || []);
+        return res;
+      } catch (err) {
+        runtime.logger.error('[patch] 失败：', err);
+        throw err;
+      }
+    },
 
-    'patch.revert': (args) =>
-      revertPatch(
-        args.clientDir ? String(args.clientDir) : String(runtime.config.clientDir || ''),
-        Number(runtime.config.mcpPort) || 9527
-      ),
+    'patch.revert': async (args) => {
+      const targetDir = args.clientDir ? String(args.clientDir) : String(runtime.config.clientDir || '');
+      runtime.logger.info(`[patch] 开始回滚补丁（dir=${targetDir || '自动探测'}）`);
+      try {
+        const res = await revertPatch(targetDir, Number(runtime.config.mcpPort) || 9527);
+        runtime.logger.info(`[patch] 回滚完成：${res.message}`);
+        return res;
+      } catch (err) {
+        runtime.logger.error('[patch] 回滚失败：', err);
+        throw err;
+      }
+    },
+
+    /** 诊断日志信息与最近日志预览（已脱敏）。 */
+    'diagnostics.getLogInfo': (args) => {
+      const lines = Math.min(Math.max(Number(args?.lines) || 150, 20), 600);
+      return getDiagnosticsLogInfo(runtime.logFile, lines);
+    },
+
+    /** 在资源管理器中定位 desktop.log（或打开其所在目录）。 */
+    'diagnostics.openLogDir': async () => {
+      if (runtime.logFile && existsSync(runtime.logFile)) {
+        shell.showItemInFolder(runtime.logFile);
+        return { ok: true, path: runtime.logFile };
+      }
+      const dir = dataDir(String(runtime.config.dataDir || ''));
+      const err = await shell.openPath(dir);
+      if (err) throw new Error(err);
+      return { ok: true, path: dir };
+    },
+
+    /** 一键导出脱敏诊断报告（含版本、配置摘要、补丁状态、MCP 连通探测、desktop.log 与 MSG 日志尾部）。 */
+    'diagnostics.exportBundle': async () => {
+      const win = getWindow();
+      const liveWin = win && !win.isDestroyed() ? win : null;
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const defaultName = `epoint-chat-diagnostics-${stamp}.txt`;
+      const saveOpts = {
+        title: '导出诊断日志报告（已自动脱敏）',
+        defaultPath: resolve(dataDir(String(runtime.config.dataDir || '')), defaultName),
+        filters: [{ name: '诊断文本日志', extensions: ['txt', 'log'] }]
+      };
+      const picked = liveWin ? await dialog.showSaveDialog(liveWin, saveOpts) : await dialog.showSaveDialog(saveOpts);
+      if (picked.canceled || !picked.filePath) {
+        return { canceled: true, path: '' };
+      }
+      const report = await buildDiagnosticsReport({
+        runtime,
+        appVersion: app.getVersion()
+      });
+      writeFileSync(picked.filePath, report, 'utf8');
+      runtime.logger.info(`[diagnostics] 已导出脱敏诊断报告：${picked.filePath}`);
+      shell.showItemInFolder(picked.filePath);
+      return { canceled: false, ok: true, path: picked.filePath };
+    },
+
+    /** 前端全局未捕获异常上报到 desktop.log。 */
+    'diagnostics.logClientError': (args) => {
+      const source = String(args?.source || 'renderer').slice(0, 60);
+      const message = String(args?.message || '').slice(0, 1000);
+      const stack = String(args?.stack || '').slice(0, 2000);
+      if (message) {
+        runtime.logger.error(`[renderer:${source}] ${message}${stack ? `\n${stack}` : ''}`);
+      }
+      return { ok: true };
+    },
 
     'conversation.bindProject': (args) => {
       const conversationId = String(args.conversationId || '').trim();

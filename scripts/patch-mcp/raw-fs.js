@@ -29,6 +29,7 @@ export const {
   mkdirSync,
   copyFileSync,
   existsSync,
+  readFileSync,
   writeFileSync,
   renameSync,
   unlinkSync

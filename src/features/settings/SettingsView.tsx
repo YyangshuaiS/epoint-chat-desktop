@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { KeyRound, FolderOpen, CheckCircle2, Trash2, Plus, Save, Play, RefreshCw, Wrench, RotateCcw, Bell, AlertTriangle, Monitor, Download, ExternalLink, Sparkles, ShieldCheck } from 'lucide-react';
+import { KeyRound, FolderOpen, CheckCircle2, Trash2, Plus, Save, Play, RefreshCw, Wrench, RotateCcw, Bell, AlertTriangle, Monitor, Download, ExternalLink, Sparkles, ShieldCheck, FileText } from 'lucide-react';
 import { invoke } from '../../lib/ipc';
 import { useAppStore } from '../../stores/appStore';
 import { useUpdaterStore } from '../../stores/updaterStore';
@@ -78,6 +78,40 @@ export function SettingsView() {
   const [saving, setSaving] = useState(false);
   const [projectsRefreshKey, setProjectsRefreshKey] = useState(0);
   const [oaWidgetState, setOaWidgetState] = useState<any>(null);
+  const [logInfo, setLogInfo] = useState<{ logFile: string; exists: boolean; size: number; mtime: number; tail: string } | null>(null);
+  const [logExpanded, setLogExpanded] = useState(false);
+  const [logBusy, setLogBusy] = useState('');
+
+  const loadLogInfo = async (lines = 150) => {
+    try {
+      const res = await invoke<any>('diagnostics.getLogInfo', { lines });
+      setLogInfo(res || null);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const handleExportDiagnostics = async () => {
+    setLogBusy('export');
+    try {
+      const res = await invoke<{ canceled?: boolean; path?: string }>('diagnostics.exportBundle');
+      if (res && !res.canceled && res.path) {
+        notify('success', `已导出脱敏诊断日志：${res.path}`);
+      }
+    } catch (e) {
+      notify('error', `导出诊断日志失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setLogBusy('');
+    }
+  };
+
+  const handleOpenLogDir = async () => {
+    try {
+      await invoke('diagnostics.openLogDir');
+    } catch (e) {
+      notify('error', `打开日志目录失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
 
   const loadOaWidgetState = async () => {
     try {
@@ -650,6 +684,88 @@ export function SettingsView() {
             {updaterInfo?.activeFeed ? ` · 通道：${updaterInfo.activeFeed.label}` : ''}
           </span>
         </div>
+      </section>
+
+      {/* 运行日志与问题诊断 */}
+      <section className="p-4 rounded-xl border space-y-3" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2 min-w-0">
+            <FileText className="w-4 h-4 shrink-0" style={{ color: 'var(--brand)' }} />
+            <span className="font-semibold text-[14px]">运行日志与问题诊断</span>
+            {logInfo?.exists ? (
+              <span
+                className="px-2 py-0.5 rounded font-mono text-[11px]"
+                style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+              >
+                {(logInfo.size / 1024).toFixed(1)} KB
+              </span>
+            ) : null}
+          </div>
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              onClick={async () => {
+                const next = !logExpanded;
+                setLogExpanded(next);
+                if (next) {
+                  setLogBusy('view');
+                  await loadLogInfo(200);
+                  setLogBusy('');
+                }
+              }}
+              className="flex items-center gap-1 px-2.5 h-7 rounded text-[12px] border hover:bg-[var(--bg-hover)] cursor-pointer"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              <RefreshCw className={`w-3 h-3 ${logBusy === 'view' ? 'animate-spin' : ''}`} />
+              <span>{logExpanded ? '收起日志' : '查看最近日志'}</span>
+            </button>
+            <button
+              onClick={handleOpenLogDir}
+              className="flex items-center gap-1 px-2.5 h-7 rounded text-[12px] border hover:bg-[var(--bg-hover)] cursor-pointer"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              <span>打开日志目录</span>
+            </button>
+            <button
+              onClick={handleExportDiagnostics}
+              disabled={logBusy === 'export'}
+              className="flex items-center gap-1.5 px-3 h-7 rounded text-[12px] font-medium text-white disabled:opacity-50 cursor-pointer"
+              style={{ backgroundColor: 'var(--brand)' }}
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{logBusy === 'export' ? '导出中…' : '导出诊断日志'}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+          遇到离线、同步失败或报错时，点击「导出诊断日志」生成单份已自动脱敏的诊断文件（含版本、脱敏配置、补丁与 MCP 状态、工作台及 MSG 日志）发给维护人员即可快速定位。
+        </div>
+
+        {logExpanded ? (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              <span className="font-mono truncate">{logInfo?.logFile || '~/.epoint-chat-desktop/desktop.log'}</span>
+              <button
+                onClick={() => loadLogInfo(200)}
+                className="px-2 py-0.5 rounded border hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                刷新
+              </button>
+            </div>
+            <pre
+              className="p-3 rounded-lg border text-[11px] font-mono overflow-auto max-h-64 whitespace-pre-wrap break-all"
+              style={{
+                backgroundColor: 'var(--bg-elevated)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-secondary)'
+              }}
+            >
+              {logInfo?.tail || '(暂无日志内容)'}
+            </pre>
+          </div>
+        ) : null}
       </section>
 
       {/* DeepSeek 官方 API Key */}
@@ -1410,6 +1526,27 @@ export function SettingsView() {
               <span>目录：{patchInfo.clientDir}</span>
               <span>·</span>
               <span>状态：{patchInfo.running ? '客户端运行中' : '未运行'}</span>
+              <span>·</span>
+              <span>
+                本机 MCP 服务：
+                <span
+                  style={{
+                    color:
+                      patchInfo.mcpEnabled === true
+                        ? 'var(--success)'
+                        : patchInfo.mcpEnabled === false
+                          ? 'var(--warning)'
+                          : 'var(--text-muted)',
+                    fontWeight: 500
+                  }}
+                >
+                  {patchInfo.mcpEnabled === true
+                    ? '已开启'
+                    : patchInfo.mcpEnabled === false
+                      ? '未开启（打补丁时将自动开启）'
+                      : '未知'}
+                </span>
+              </span>
               <span>·</span>
               <span>备份数：{patchInfo.backups?.length || 0}</span>
             </div>

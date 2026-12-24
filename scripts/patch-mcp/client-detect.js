@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /** 客户端定位与进程检测（patch-mcp 共用）。 */
-import { existsSync, statSync, readdirSync } from './raw-fs.js';
+import { existsSync, statSync, readdirSync, readFileSync, writeFileSync } from './raw-fs.js';
 import { dirname, join, normalize } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { connect } from 'node:net';
@@ -203,6 +203,80 @@ export function startClient(clientDir) {
     return { started: true, exe };
   } catch {
     return { started: false, exe };
+  }
+}
+
+/** 查找客户端 setting_rong.json。 */
+export function findSettingFile(clientDir = '', explicitSettingPath = '') {
+  const candidates = [];
+  if (explicitSettingPath) candidates.push(String(explicitSettingPath).trim());
+  if (process.env.APPDATA) candidates.push(join(process.env.APPDATA, 'EpointMsg', 'setting_rong.json'));
+  if (clientDir) {
+    candidates.push(join(clientDir, 'setting_rong.json'), join(clientDir, 'resources', 'setting_rong.json'));
+  }
+  for (const file of candidates) {
+    if (file && existsSync(file)) return file;
+  }
+  return '';
+}
+
+/** 读取 setting_rong.json 中的 MCP 启用状态（不读取也不暴露 mcpToken）。 */
+export function inspectMcpEnabledSetting(clientDir = '', explicitSettingPath = '') {
+  const file = findSettingFile(clientDir, explicitSettingPath);
+  if (!file) return { found: false, path: '', mcpEnabled: null, mcpPort: null };
+  try {
+    const raw = readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+    const data = JSON.parse(raw);
+    return {
+      found: true,
+      path: file,
+      mcpEnabled: data && typeof data.mcpEnabled === 'boolean' ? data.mcpEnabled : Boolean(data && data.mcpEnabled),
+      mcpPort: data && data.mcpPort ? Number(data.mcpPort) : null
+    };
+  } catch {
+    return { found: true, path: file, mcpEnabled: null, mcpPort: null };
+  }
+}
+
+/**
+ * 确保 setting_rong.json 中 mcpEnabled 为 true（新版 EpointMsg 隐藏了设置页 MCP 开关，
+ * 打补丁时自动开启可避免新用户重启后工作台一直离线）。
+ */
+export function ensureMcpEnabledSetting(clientDir = '', explicitSettingPath = '') {
+  const file = findSettingFile(clientDir, explicitSettingPath);
+  if (!file) return { ok: false, changed: false, path: '', reason: '未找到 setting_rong.json' };
+  try {
+    const raw = readFileSync(file, 'utf8');
+    const hasBom = raw.startsWith('\uFEFF');
+    const body = hasBom ? raw.slice(1) : raw;
+    const data = JSON.parse(body);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return { ok: false, changed: false, path: file, reason: 'setting_rong.json 格式无效' };
+    }
+    let changed = false;
+    if (data.mcpEnabled !== true) {
+      data.mcpEnabled = true;
+      changed = true;
+    }
+    if (data.mcpAutoStart === false) {
+      data.mcpAutoStart = true;
+      changed = true;
+    }
+    if (!changed) {
+      return { ok: true, changed: false, path: file };
+    }
+    const indentMatch = body.match(/\n([ \t]+)"/);
+    const indent = indentMatch ? indentMatch[1] : 2;
+    const next = `${hasBom ? '\uFEFF' : ''}${JSON.stringify(data, null, indent)}\n`;
+    writeFileSync(file, next, 'utf8');
+    return { ok: true, changed: true, path: file };
+  } catch (error) {
+    return {
+      ok: false,
+      changed: false,
+      path: file,
+      reason: error instanceof Error ? error.message : String(error)
+    };
   }
 }
 

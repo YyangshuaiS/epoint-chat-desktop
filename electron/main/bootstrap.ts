@@ -25,6 +25,7 @@ import { Sender } from '../../core/send/sender.js';
 import { OaService } from '../../core/oa/service.js';
 import { createApi, createPatchStatus } from '../../core/api/routes.js';
 import { DeepSeekLlm } from './deepseek-llm.js';
+import { sanitizeLogText } from './diagnostics.js';
 
 export interface PanelEvent {
   id: string;
@@ -39,10 +40,11 @@ export interface Logger {
   error(...args: unknown[]): void;
 }
 
-function createLogger(dir: string): Logger {
+function createLogger(dir: string): { logger: Logger; logFile: string } {
   const prefix = '[epoint-chat-desktop]';
+  const logFile = join(dir || dataDir(), 'desktop.log');
   const write = (level: 'info' | 'warn' | 'error', args: unknown[]) => {
-    const text = args
+    const rawText = args
       .map((arg) => {
         if (arg instanceof Error) return `${arg.message}\n${arg.stack || ''}`;
         if (typeof arg === 'object' && arg !== null) {
@@ -55,11 +57,11 @@ function createLogger(dir: string): Logger {
         return String(arg);
       })
       .join(' ');
+    const text = sanitizeLogText(rawText);
     const line = `${new Date().toISOString()} [${level}] ${text}`;
     const method = level === 'error' ? 'error' : level === 'warn' ? 'warn' : 'log';
     console[method](prefix, text);
     try {
-      const logFile = join(dir || dataDir(), 'desktop.log');
       try {
         // 超过 5MB 时单份轮转，防止日志无限膨胀
         if (statSync(logFile).size > 5 * 1024 * 1024) {
@@ -80,15 +82,19 @@ function createLogger(dir: string): Logger {
     }
   };
   return {
-    info: (...args) => write('info', args),
-    warn: (...args) => write('warn', args),
-    error: (...args) => write('error', args)
+    logFile,
+    logger: {
+      info: (...args) => write('info', args),
+      warn: (...args) => write('warn', args),
+      error: (...args) => write('error', args)
+    }
   };
 }
 
 export interface DesktopRuntime {
   config: Record<string, unknown>;
   logger: Logger;
+  logFile: string;
   store: any;
   bridge: any;
   syncer: any;
@@ -111,7 +117,7 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
   const config = resolveConfig({}) as Record<string, unknown>;
   const rootDir = dataDir(String(config.dataDir || ''));
   mkdirSync(rootDir, { recursive: true });
-  const logger = createLogger(rootDir);
+  const { logger, logFile } = createLogger(rootDir);
   logger.info(`桌面版开始初始化（数据目录 ${rootDir}）`);
 
   const listeners = new Set<(event: PanelEvent) => void>();
@@ -513,6 +519,7 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
   return {
     config,
     logger,
+    logFile,
     store,
     bridge,
     syncer,

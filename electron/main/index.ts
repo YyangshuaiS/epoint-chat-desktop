@@ -182,17 +182,36 @@ if (gotLock) {
   };
   const probeBridge = () => {
     if (!runtime?.bridge || typeof runtime.bridge.ping !== 'function') {
+      if (bridgeOnline !== false) {
+        runtime?.logger?.warn('[bridge] 客户端探测失败：bridge 未初始化');
+      }
       bridgeOnline = false;
       syncTrayIndicator();
       return;
     }
     runtime.bridge
       .ping()
-      .then((res: { ok?: boolean }) => {
-        bridgeOnline = Boolean(res?.ok);
+      .then((res: { ok?: boolean; error?: string }) => {
+        const nextOnline = Boolean(res?.ok);
+        if (nextOnline !== bridgeOnline) {
+          if (nextOnline) {
+            runtime?.logger?.info(
+              `[bridge] EpointMsg MCP 已连接（${runtime.config.mcpHost || '127.0.0.1'}:${runtime.config.mcpPort || 9527}）`
+            );
+          } else {
+            runtime?.logger?.warn(
+              `[bridge] EpointMsg MCP 离线（${runtime.config.mcpHost || '127.0.0.1'}:${runtime.config.mcpPort || 9527}）：${res?.error || '未知错误'}`
+            );
+          }
+        }
+        bridgeOnline = nextOnline;
         syncTrayIndicator();
       })
-      .catch(() => {
+      .catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (bridgeOnline !== false) {
+          runtime?.logger?.warn(`[bridge] EpointMsg MCP 探测异常：${msg}`);
+        }
         bridgeOnline = false;
         syncTrayIndicator();
       });
@@ -280,6 +299,13 @@ if (gotLock) {
       isQuitting = true;
       app.quit();
     });
+
+  process.on('uncaughtException', (error) => {
+    runtime?.logger?.error('[main] 未捕获异常:', error);
+  });
+  process.on('unhandledRejection', (reason) => {
+    runtime?.logger?.error('[main] 未处理的 Promise 拒绝:', reason instanceof Error ? reason : String(reason));
+  });
 
   app.on('before-quit', () => {
     cleanupBeforeQuit();

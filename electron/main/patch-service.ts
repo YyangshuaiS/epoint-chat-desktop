@@ -5,7 +5,14 @@
 import { renameSync, unlinkSync, copyFileSync } from '../../scripts/patch-mcp/raw-fs.js';
 import { readAsar, writeAsar, readText, backupAsar, listBackups, exists } from '../../scripts/patch-mcp/asar.js';
 import { PATCHES, applyEdit } from '../../scripts/patch-mcp/patches.js';
-import { detectClient, inspectClientRunning, stopClient, startClient } from '../../scripts/patch-mcp/client-detect.js';
+import {
+  detectClient,
+  inspectClientRunning,
+  stopClient,
+  startClient,
+  inspectMcpEnabledSetting,
+  ensureMcpEnabledSetting
+} from '../../scripts/patch-mcp/client-detect.js';
 import { validateAsar } from '../../scripts/patch-mcp/validate.js';
 
 function normalizeEol(text: string) {
@@ -17,7 +24,7 @@ function getClient(configuredDir?: string, mcpPort?: number) {
   return detectClient(configuredDir || process.env.EPOINT_MSG_DIR, { mcpPort });
 }
 
-export async function inspectPatch(configuredDir?: string, mcpPort?: number) {
+export async function inspectPatch(configuredDir?: string, mcpPort?: number, settingPath?: string) {
   const client = getClient(configuredDir, mcpPort);
   if (!client) {
     return {
@@ -31,7 +38,9 @@ export async function inspectPatch(configuredDir?: string, mcpPort?: number) {
       backups: [] as string[],
       items: [] as Array<{ file: string; state: string; upgrade: boolean; detail: string }>,
       allApplied: false,
-      needsUpgrade: false
+      needsUpgrade: false,
+      mcpEnabled: null as boolean | null,
+      settingPath: ''
     };
   }
 
@@ -62,6 +71,7 @@ export async function inspectPatch(configuredDir?: string, mcpPort?: number) {
 
   const running = await inspectClientRunning({ clientDir: client.dir, mcpPort });
   const backups = listBackups(client.dir);
+  const mcpSetting = inspectMcpEnabledSetting(client.dir, settingPath);
 
   return {
     detected: true,
@@ -74,18 +84,22 @@ export async function inspectPatch(configuredDir?: string, mcpPort?: number) {
     backups,
     items,
     allApplied,
-    needsUpgrade
+    needsUpgrade,
+    mcpEnabled: mcpSetting.mcpEnabled,
+    settingPath: mcpSetting.path
   };
 }
 
 export async function applyPatch({
   configuredDir,
   mcpPort,
+  settingPath,
   dryRun = false,
   force = false
 }: {
   configuredDir?: string;
   mcpPort?: number;
+  settingPath?: string;
   dryRun?: boolean;
   force?: boolean;
 }) {
@@ -140,6 +154,24 @@ export async function applyPatch({
   }
 
   if (!overrides.size) {
+    if (!dryRun) {
+      const enabledRes = ensureMcpEnabledSetting(client.dir, settingPath);
+      if (enabledRes.changed) {
+        logs.push(`已自动启用本机 MCP 服务（${enabledRes.path}）`);
+        const restarted = wasRunning ? startClient(client.dir) : { started: false, exe: '' };
+        return {
+          ok: true,
+          dryRun,
+          changed: 0,
+          mcpEnabledChanged: true,
+          restarted: restarted.started,
+          logs,
+          message: restarted.started
+            ? '补丁已是最新，已自动开启本机 MCP 服务并重启 EpointMsg 客户端'
+            : '补丁已是最新，已自动开启本机 MCP 服务，重新启动 EpointMsg 客户端即可生效'
+        };
+      }
+    }
     return { ok: true, dryRun, changed: 0, logs, message: '补丁已是最新，无需更新' };
   }
 
@@ -166,17 +198,23 @@ export async function applyPatch({
     } catch {
       copyFileSync(staging, client.asar);
     }
+    const enabledRes = ensureMcpEnabledSetting(client.dir, settingPath);
+    if (enabledRes.changed) {
+      logs.push(`已自动启用本机 MCP 服务（${enabledRes.path}）`);
+    }
     const restarted = wasRunning ? startClient(client.dir) : { started: false, exe: '' };
+    const mcpTip = enabledRes.changed ? '并已开启本机 MCP 服务，' : '';
     return {
       ok: true,
       dryRun: false,
       changed: overrides.size,
+      mcpEnabledChanged: enabledRes.changed,
       backupPath,
       restarted: restarted.started,
       logs,
       message: restarted.started
-        ? '补丁已应用，已自动重新启动 EpointMsg 客户端'
-        : '补丁已应用，重新启动 EpointMsg 客户端即可生效'
+        ? `补丁已应用${mcpTip ? `，${mcpTip}` : '，'}已自动重新启动 EpointMsg 客户端`
+        : `补丁已应用${mcpTip ? `，${mcpTip}` : '，'}重新启动 EpointMsg 客户端即可生效`
     };
   } finally {
     if (exists(staging)) {

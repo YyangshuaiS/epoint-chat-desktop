@@ -13,7 +13,7 @@
  */
 import { readAsar, writeAsar, readText, backupAsar, listBackups, exists } from './asar.js';
 import { PATCHES, applyEdit } from './patches.js';
-import { detectClient, inspectClientRunning, stopClient } from './client-detect.js';
+import { detectClient, inspectClientRunning, stopClient, ensureMcpEnabledSetting } from './client-detect.js';
 import { renameSync, unlinkSync, copyFileSync } from 'node:fs';
 import { validateAsar } from './validate.js';
 
@@ -255,6 +255,10 @@ async function commandApply(flags) {
   console.log('\n补丁完成：');
   for (const item of report) {
     console.log(`  ${item.state === 'patched' ? '✓' : '·'} ${item.file} — ${item.detail || item.state}`);
+  }
+  const enabledRes = ensureMcpEnabledSetting(client.dir);
+  if (enabledRes.changed) {
+    console.log(`  ✓ 已自动开启本机 MCP 服务（${enabledRes.path}）`);
   }
   console.log('\n请重新启动 EpointMsg 客户端，然后在面板里点「刷新」确认状态。');
 }
