@@ -530,8 +530,26 @@ export function OaWidgetApp() {
     setBusy('sync-oa');
     try {
       await invoke('oaSync', { force: true });
-      await invoke('oaTriage', { limit: 50 });
-      await refreshOa();
+      const MAX_TRIAGE_ROUNDS = 10;
+      let rounds = 0;
+      for (let round = 0; round < MAX_TRIAGE_ROUNDS; round += 1) {
+        const step = await invoke<{
+          skipped?: boolean;
+          processed?: number;
+          mailDetailsFetched?: number;
+          remaining?: number;
+        }>('oaTriage', { limit: 50, allowWhenDisabled: true });
+        if (step?.skipped) break;
+        rounds += 1;
+        await refreshOa();
+        const processed = Number(step?.processed || 0);
+        const fetched = Number(step?.mailDetailsFetched || 0);
+        const remaining = Number(step?.remaining || 0);
+        if (remaining <= 0 || (processed === 0 && fetched === 0)) break;
+      }
+      if (rounds === 0) {
+        await refreshOa();
+      }
       setError('');
     } catch (e) {
       setError(errorText(e));

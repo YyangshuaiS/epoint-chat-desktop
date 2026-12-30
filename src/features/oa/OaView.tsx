@@ -182,28 +182,38 @@ export function OaView() {
     return () => clearInterval(timer);
   }, []);
 
-  const { filters, messages, selectedGuid } = oa;
+  const { filters, messages, groupedMessages, selectedGuid } = oa;
 
-  const byTypeAndKeyword = useMemo(() => {
+  const filterByTypeAndKeyword = (list: OaMessage[]) => {
     const keyword = filters.keyword.trim().toLowerCase();
-    return messages.filter((msg) => {
+    return list.filter((msg) => {
       if (filters.typeName && msg.typeName !== filters.typeName) return false;
       if (keyword) {
-        const hay = `${msg.title || ''} ${msg.contentText || ''} ${msg.fromUser || ''}`.toLowerCase();
+        const hay = `${msg.title || ''} ${msg.groupTitle || ''} ${msg.contentText || ''} ${msg.fromUser || ''}`.toLowerCase();
         if (!hay.includes(keyword)) return false;
       }
       return true;
     });
-  }, [messages, filters.typeName, filters.keyword]);
+  };
+
+  const byTypeAndKeyword = useMemo(
+    () => filterByTypeAndKeyword(messages),
+    [messages, filters.typeName, filters.keyword]
+  );
+
+  const groupedByTypeAndKeyword = useMemo(
+    () => filterByTypeAndKeyword(groupedMessages.length ? groupedMessages : messages),
+    [groupedMessages, messages, filters.typeName, filters.keyword]
+  );
 
   const statusFilteredMessages = useMemo(() => {
+    if (filters.status === 'pending') return groupedByTypeAndKeyword.filter(isActiveOaMessage);
     return byTypeAndKeyword.filter((msg) => {
-      if (filters.status === 'pending') return isActiveOaMessage(msg);
       if (filters.status === 'done') return isDoneOaMessage(msg);
       if (filters.status === 'filtered') return isFilteredOaMessage(msg);
       return true;
     });
-  }, [byTypeAndKeyword, filters.status]);
+  }, [byTypeAndKeyword, groupedByTypeAndKeyword, filters.status]);
 
   const priorityCounts = useMemo(() => {
     const counts = { ALL: statusFilteredMessages.length, P0: 0, P1: 0, P2: 0 };
@@ -281,8 +291,12 @@ export function OaView() {
   }, [visibleMessages, selectedGuid, oa.loading]);
 
   const selected = useMemo(
-    () => messages.find((m) => m.messageGuid === selectedGuid) || null,
-    [messages, selectedGuid]
+    () =>
+      visibleMessages.find((m) => m.messageGuid === selectedGuid) ||
+      groupedMessages.find((m) => m.messageGuid === selectedGuid) ||
+      messages.find((m) => m.messageGuid === selectedGuid) ||
+      null,
+    [visibleMessages, groupedMessages, messages, selectedGuid]
   );
 
   const typeCounts = useMemo(() => {
@@ -296,12 +310,12 @@ export function OaView() {
 
   const statusCounts = useMemo(() => {
     return {
-      pending: byTypeAndKeyword.filter(isActiveOaMessage).length,
+      pending: groupedByTypeAndKeyword.filter(isActiveOaMessage).length,
       done: byTypeAndKeyword.filter(isDoneOaMessage).length,
       filtered: byTypeAndKeyword.filter(isFilteredOaMessage).length,
       all: byTypeAndKeyword.length
     };
-  }, [byTypeAndKeyword]);
+  }, [byTypeAndKeyword, groupedByTypeAndKeyword]);
 
   const handleSync = async () => {
     try {
@@ -324,9 +338,11 @@ export function OaView() {
           `同步完成（新增 ${sync?.inserted || 0}、更新 ${sync?.updated || 0}），但研判已跳过（${triageReason}）`
         );
       } else {
+        const remainingNote =
+          Number(triage?.remaining || 0) > 0 ? `（仍有 ${Number(triage.remaining)} 条将在后台继续解析）` : '';
         notify(
           'success',
-          `同步并研判完成：新增 ${sync?.inserted || 0}、更新 ${sync?.updated || 0}，研判 ${triage?.processed || 0} 条`
+          `同步并研判完成：新增 ${sync?.inserted || 0}、更新 ${sync?.updated || 0}，研判 ${triage?.processed || 0} 条${remainingNote}`
         );
       }
     } catch (e) {
@@ -833,7 +849,9 @@ export function OaView() {
                                       </span>
                                     ) : null}
                                   </div>
-                                  <div className="text-[12.5px] font-semibold leading-snug">{msg.title}</div>
+                                  <div className="text-[12.5px] font-semibold leading-snug">
+                                    {Number(msg.collapsedCount || 0) > 0 && msg.groupTitle ? msg.groupTitle : msg.title}
+                                  </div>
                                   <div className="flex items-center justify-between gap-2 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
                                     <span className="truncate">
                                       {msg.fromUser || '未知发件人'} · {fmtOaTime(msg.sendTime)}

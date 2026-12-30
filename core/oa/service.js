@@ -208,6 +208,17 @@ export class OaService {
       }
       this.lastSyncAt = this.now();
       this.lastError = '';
+      if (stats.inserted > 0 || stats.updated > 0) {
+        try {
+          this.emit('oa:updated', {
+            reason: 'sync_completed',
+            inserted: stats.inserted,
+            updated: stats.updated
+          });
+        } catch {
+          /* 事件广播失败不阻断同步返回 */
+        }
+      }
       return {
         skipped: false,
         mode: ad.mode,
@@ -577,8 +588,15 @@ export class OaService {
       for (const row of mapped) {
         const key = row.templateKey ? String(row.templateKey) : '';
         const groupable = Boolean(key) && isSystemBotOrAlarmRow(row);
-        if (groupable && primaryIndexByTemplate.has(key)) {
-          const primary = items[primaryIndexByTemplate.get(key)];
+        const statusBucket =
+          row.priority === 'filtered' || row.followupStatus === 'filtered'
+            ? 'filtered'
+            : ['done', 'ignored', 'archived'].includes(String(row.followupStatus || ''))
+              ? 'closed'
+              : 'active';
+        const bucketKey = `${statusBucket}:${key}`;
+        if (groupable && primaryIndexByTemplate.has(bucketKey)) {
+          const primary = items[primaryIndexByTemplate.get(bucketKey)];
           primary.collapsedCount += 1;
           primary.collapsedGuids.push(row.messageGuid);
           const ts = Number(row.sendTime || 0);
@@ -595,7 +613,7 @@ export class OaService {
           groupFirstSendTime: ts,
           groupLastSendTime: ts
         };
-        if (groupable) primaryIndexByTemplate.set(key, items.length);
+        if (groupable) primaryIndexByTemplate.set(bucketKey, items.length);
         items.push(item);
       }
     }
@@ -1415,7 +1433,8 @@ export class OaService {
           /* ignore */
         }
       }
-      return { skipped: false, processed: items.length, aiCalls, fallback, mailDetailsFetched, items };
+      const remaining = this.pendingMessages({ limit: 1000, force: false }).length;
+      return { skipped: false, processed: items.length, aiCalls, fallback, mailDetailsFetched, remaining, items };
     } finally {
       this.triaging = false;
     }
@@ -1733,9 +1752,9 @@ function isSystemBotOrAlarmRow(row) {
   return (
     mailType === 'monitor' ||
     mailType === 'work_remind' ||
-    /运维监控/.test(labels) ||
-    /告警|报警|监控|呼叫/.test(typeName) ||
-    /系统机器人|监控平台|监控系统|运维监控|告警平台|机器人/.test(fromUser) ||
-    /运维监控|系统检测-运维监控|安全巡检-运维监控|源码扫描结果通知|【工作提醒】|日待完成工作/.test(title)
+    /运维监控|预警|告警/.test(labels) ||
+    /告警|报警|预警|监控|呼叫/.test(typeName) ||
+    /系统机器人|监控平台|监控系统|运维监控|告警平台|预警平台|预警系统|机器人/.test(fromUser) ||
+    /运维监控|系统检测|安全巡检|源码扫描结果通知|服务器预警|磁盘预警|内存预警|CPU预警|系统预警|监控预警|异常预警|【工作提醒】|日待完成工作/.test(title)
   );
 }

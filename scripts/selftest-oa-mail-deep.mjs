@@ -331,15 +331,29 @@ try {
 
   // 先把单轮抓取上限设为 2，验证 4 封未读分两轮全部逐封抓完，且同标题不同正文不误合并
   cfg.oaMailDeepFetchLimit = 2;
-  const oa = new OaService({ store, config: cfg, adapter: fakeAdapter, llm: fakeLlm, logger: { warn() {}, info() {} } });
+  const emittedEvents = [];
+  const oa = new OaService({
+    store,
+    config: cfg,
+    adapter: fakeAdapter,
+    llm: fakeLlm,
+    emit: (type, payload) => emittedEvents.push({ type, payload }),
+    logger: { warn() {}, info() {} }
+  });
   await oa.syncOnce({ force: true });
+  assert.ok(
+    emittedEvents.some((e) => e.type === 'oa:updated' && e.payload?.reason === 'sync_completed'),
+    'syncOnce 有新增消息时应主动广播 oa:updated'
+  );
   const round1 = await oa.triage({ limit: 20 });
   assert.equal(round1.mailDetailsFetched, 2, '第 1 轮应按上限抓取 2 封未读邮件详情');
+  assert.equal(round1.remaining, 2, '第 1 轮结束后应返回剩余待补抓数 remaining=2');
   assert.equal(detailFetchCalls, 2);
 
   const aiCallsAfterRound1 = aiCallCount;
   const round2 = await oa.triage({ limit: 20 });
   assert.equal(round2.mailDetailsFetched, 2, '第 2 轮应继续逐封补抓剩余 2 封同标题未读邮件');
+  assert.equal(round2.remaining, 0, '第 2 轮结束后应无剩余待处理项 remaining=0');
   assert.equal(detailFetchCalls, 4, '4 封未读邮件应全部逐封读取详情并校验内容');
   assert.equal(aiCallCount - aiCallsAfterRound1, 2, '第 2 轮只对新补抓的 2 封跑 AI，不重复空跑');
 
@@ -373,6 +387,43 @@ try {
   assert.ok(afterDone.every((r) => r.followup_status === 'done'));
   const mon4Status = store.get("SELECT followup_status FROM oa_verdicts WHERE message_guid = 'mon-a-4'");
   assert.notEqual(mon4Status.followup_status, 'done', '整组完成同正文告警不应误关闭不同节点的告警');
+
+  // 5.1 「服务器预警」标题识别、同源折叠以及状态分桶防吞噬
+  const warn1 = normalizeOaMessage({
+    messageguid: 'warn-srv-1',
+    typeguid: 't-mail',
+    typeName: '邮件通知',
+    title: '服务器预警：交易节点磁盘容量预警(2026-12-19 08:00:00)',
+    messagecontent: '节点 10.0.0.31 磁盘使用率达到 88%',
+    fromusername: '预警平台',
+    sendtime: '2026-12-19 08:00:00',
+    status: 0,
+    linkurl: 'https://oa.example.local/OA9/oa9/alarm/view?id=w1'
+  });
+  const warn2 = normalizeOaMessage({
+    messageguid: 'warn-srv-2',
+    typeguid: 't-mail',
+    typeName: '邮件通知',
+    title: '服务器预警：交易节点磁盘容量预警(2026-12-19 10:00:00)',
+    messagecontent: '节点 10.0.0.31 磁盘使用率达到 90%',
+    fromusername: '预警平台',
+    sendtime: '2026-12-19 10:00:00',
+    status: 0,
+    linkurl: 'https://oa.example.local/OA9/oa9/alarm/view?id=w2'
+  });
+  assert.equal(warn1.templateKey, warn2.templateKey, '同类服务器预警应生成一致的 templateKey');
+  assert.equal(classifyMailType(warn1), 'monitor', '服务器预警邮件应归类为 monitor');
+  oa.upsertMessages([warn1, warn2]);
+  await oa.triage({ limit: 20 });
+  const warnGrouped = oa.listMessages({ groupByTemplate: true, keyword: '服务器预警', limit: 20 });
+  assert.equal(warnGrouped.items.length, 1, '两封同源服务器预警应折叠为 1 张卡片');
+  assert.equal(warnGrouped.items[0].collapsedCount, 1);
+
+  // 最新一封标记完成后，较早的活跃服务器预警不应被已完成项吞掉
+  oa.updateVerdict('warn-srv-2', 'done');
+  const warnAfterOneDone = oa.listMessages({ groupByTemplate: true, keyword: '服务器预警', limit: 20 });
+  const activeWarn = warnAfterOneDone.items.find((i) => i.messageGuid === 'warn-srv-1');
+  assert.ok(activeWarn && activeWarn.followupStatus !== 'done', '最新预警标记完成后，较早的活跃预警仍应独立展示');
 
   // 6. EpointMsg 补丁 fetch_oa_mail_detail 幂等注入检查
   const toolsPatch = PATCHES.find((p) => p.file === '/src/modules/mcp/mcp-tools.js');

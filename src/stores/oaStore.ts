@@ -13,6 +13,7 @@ export interface OaFilters {
 interface OaStoreState {
   status: OaStatus | null;
   messages: OaMessage[];
+  groupedMessages: OaMessage[];
   total: number;
   widgetState: OaWidgetState | null;
   rules: OaRule[];
@@ -66,6 +67,7 @@ function errorText(error: unknown): string {
 export const useOaStore = create<OaStoreState>((set, get) => ({
   status: null,
   messages: [],
+  groupedMessages: [],
   total: 0,
   widgetState: null,
   rules: [],
@@ -98,11 +100,21 @@ export const useOaStore = create<OaStoreState>((set, get) => ({
 
   loadMessages: async () => {
     try {
-      const res = await invoke<{ items: OaMessage[]; total: number }>('oaListMessages', {
-        limit: 200,
-        groupByTemplate: false
+      const [groupedRes, flatRes] = await Promise.all([
+        invoke<{ items: OaMessage[]; total: number }>('oaListMessages', {
+          limit: 200,
+          groupByTemplate: true
+        }),
+        invoke<{ items: OaMessage[]; total: number }>('oaListMessages', {
+          limit: 200,
+          groupByTemplate: false
+        })
+      ]);
+      set({
+        groupedMessages: groupedRes?.items || [],
+        messages: flatRes?.items || [],
+        total: Number(flatRes?.total || groupedRes?.total || 0)
       });
-      set({ messages: res?.items || [], total: Number(res?.total || 0) });
     } catch (error) {
       set({ lastError: errorText(error) });
     }
@@ -189,13 +201,74 @@ export const useOaStore = create<OaStoreState>((set, get) => ({
         sync = { error: errorText(error) };
       }
       set({ triaging: true });
+      const MAX_TRIAGE_ROUNDS = 10;
+      let totalProcessed = 0;
+      let totalAiCalls = 0;
+      let totalFallback = 0;
+      let totalMailDetailsFetched = 0;
+      let remaining = 0;
+      let rounds = 0;
       let triage: any = null;
-      try {
-        triage = await invoke('oaTriage', { limit: 50, allowWhenDisabled: true });
-      } catch (error) {
-        triage = { error: errorText(error) };
+
+      for (let round = 0; round < MAX_TRIAGE_ROUNDS; round += 1) {
+        let step: any = null;
+        try {
+          step = await invoke('oaTriage', { limit: 50, allowWhenDisabled: true });
+        } catch (error) {
+          triage = rounds > 0
+            ? {
+                skipped: false,
+                processed: totalProcessed,
+                aiCalls: totalAiCalls,
+                fallback: totalFallback,
+                mailDetailsFetched: totalMailDetailsFetched,
+                remaining,
+                rounds,
+                error: errorText(error)
+              }
+            : { error: errorText(error) };
+          break;
+        }
+        if (step?.skipped) {
+          triage = rounds > 0
+            ? {
+                skipped: false,
+                processed: totalProcessed,
+                aiCalls: totalAiCalls,
+                fallback: totalFallback,
+                mailDetailsFetched: totalMailDetailsFetched,
+                remaining,
+                rounds
+              }
+            : step;
+          break;
+        }
+        rounds += 1;
+        const processed = Number(step?.processed || 0);
+        const fetched = Number(step?.mailDetailsFetched || 0);
+        totalProcessed += processed;
+        totalAiCalls += Number(step?.aiCalls || 0);
+        totalFallback += Number(step?.fallback || 0);
+        totalMailDetailsFetched += fetched;
+        remaining = Number(step?.remaining || 0);
+        triage = {
+          skipped: false,
+          processed: totalProcessed,
+          aiCalls: totalAiCalls,
+          fallback: totalFallback,
+          mailDetailsFetched: totalMailDetailsFetched,
+          remaining,
+          rounds
+        };
+        await Promise.all([get().loadStatus(), get().loadMessages(), get().loadSchedules()]);
+        if (remaining <= 0 || (processed === 0 && fetched === 0)) {
+          break;
+        }
       }
-      await Promise.all([get().loadStatus(), get().loadMessages(), get().loadSchedules()]);
+
+      if (rounds === 0) {
+        await Promise.all([get().loadStatus(), get().loadMessages(), get().loadSchedules()]);
+      }
       return { sync, triage };
     } finally {
       set({ syncing: false, triaging: false });

@@ -44,7 +44,7 @@ const FULL_STAFF_RE = /全员通知|全员公告|全体同事|全体成员|行�
 const STRONG_NAMING_RE = /请您|请务必|请于[^。！？\n]{0,24}前|请各位[^。！？\n]{0,24}前|请[^。！？\n]{0,16}负责人[^。！？\n]{0,16}(处理|落实|提交|反馈|确认)/;
 
 /** 系统机器人 / 监控平台等模板化运维广播来源。 */
-const SYSTEM_BOT_RE = /系统机器人|监控平台|监控系统|运维监控|告警平台|自动监控|系统监控|运维机器人/;
+const SYSTEM_BOT_RE = /系统机器人|监控平台|监控系统|运维监控|告警平台|自动监控|系统监控|运维机器人|预警平台|预警系统/;
 
 /** 任务接收确认特征（仅打标，严禁自动提交）。 */
 const TASK_CONFIRM_RE = /任务接收确认|接收确认|确认接收/;
@@ -64,7 +64,7 @@ export function categoryOf(typeName) {
   if (/邮件/.test(name)) return 'mail';
   if (/待办|督办|审批|流程/.test(name)) return 'todo';
   if (/提醒|会议|日程/.test(name)) return 'remind';
-  if (/告警|报警|反馈|呼叫|故障|监控/.test(name)) return 'alarm';
+  if (/告警|报警|预警|反馈|呼叫|故障|监控/.test(name)) return 'alarm';
   return 'other';
 }
 

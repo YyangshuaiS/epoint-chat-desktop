@@ -84,7 +84,7 @@ export function computeTemplateKey(msg) {
     .replace(/\s+/g, ' ')
     .trim();
   const isMonitorOrDaily =
-    /运维监控|系统检测|安全巡检|源码扫描|工作提醒|系统机器人|监控平台/.test(`${cleanTitle} ${from}`);
+    /运维监控|系统检测|安全巡检|源码扫描|工作提醒|系统机器人|监控平台|告警平台|预警平台|预警系统|服务器预警|监控预警|系统预警|磁盘预警|内存预警|CPU预警|异常预警|预警/.test(`${cleanTitle} ${from}`);
   // 运维监控/每日工作提醒按归类后的主题聚合，不因发件人展示差异拆散
   const bucket = isMonitorOrDaily ? 'monitor' : from;
   return `${msg.typeName || 'other'}:${bucket}:${createHash('sha1').update(normalized).digest('hex').slice(0, 12)}`;

@@ -352,6 +352,10 @@ const oaStore = source('src/stores/oaStore.ts');
 for (const op of ['oaListMessages', 'oaListRules', 'oaSaveRule', 'oaDeleteRule', 'oaListAutoLogs', 'oaRunAutoHandle', 'oaListSchedules', 'oaBulkCleanup', 'oaUpdateVerdict', 'oaSync', 'oaTriage', 'oaStatus']) {
   assertHas(oaStore, op, 'oaStore.ts');
 }
+assertHas(oaStore, 'groupByTemplate: true', 'oaStore.ts 主面板应支持同源模板折叠');
+assertHas(oaStore, 'remaining', 'oaStore.ts 手动同步并研判应按 remaining 循环排空');
+assertHas(widgetApp, 'allowWhenDisabled: true', 'OaWidgetApp.tsx 手动刷新应支持总开关关闭时研判');
+assertHas(widgetApp, 'remaining', 'OaWidgetApp.tsx 手动刷新应按 remaining 循环排空');
 
 const appStore = source('src/stores/appStore.ts');
 assertHas(appStore, "'oa'", 'appStore.ts');

@@ -73,8 +73,8 @@ export function classifyMailType(message = {}, detail = null) {
 
   // 1) 运维监控类（高频重复模板）
   if (
-    /运维监控|系统检测-运维监控|安全巡检-运维监控|源码扫描结果通知|每周安全巡检/.test(combined) ||
-    (/系统机器人|监控平台|监控系统|运维监控/.test(fromUser) && !/整改合集/.test(title))
+    /运维监控|系统检测-运维监控|安全巡检-运维监控|源码扫描结果通知|每周安全巡检|服务器预警|监控预警|系统预警|磁盘预警|内存预警|CPU预警|异常预警/.test(combined) ||
+    (/系统机器人|监控平台|监控系统|运维监控|告警平台|预警平台|预警系统/.test(fromUser) && !/整改合集/.test(title))
   ) {
     return 'monitor';
   }
