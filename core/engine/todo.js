@@ -30,29 +30,46 @@ export class TodoEngine {
    * immediate=true 表示用户手动触发的「分析新消息」：忽略私聊静默等待（next_retry_at），
    * 但历史时效闸门照旧，已定性的消息也不会重算。
    */
-  async scan({ force = false, immediate = false } = {}) {
+  async scan({ force = false, immediate = false, syncFirst = false } = {}) {
     if (this.running) return { skipped: true, reason: 'already-running' };
     this.running = true;
     const runId = randomUUID();
     const startedAt = Date.now();
     const errors = [];
+    let synced = 0;
     try {
       if (!this.items) throw new Error('事项引擎未装配');
+      if (syncFirst && this.syncer && typeof this.syncer.run === 'function' && !this.syncer.running) {
+        try {
+          const syncRes = await this.syncer.run({ incremental: true });
+          synced = Number((syncRes && syncRes.added) || 0);
+        } catch (syncError) {
+          const msg = syncError instanceof Error ? syncError.message : String(syncError);
+          errors.push(`增量同步失败：${msg}`);
+          this.logger.warn(`分析前增量同步失败：${msg}`);
+        }
+      }
+      const requeued = typeof this.items.requeueUpgradedPrivateMessages === 'function'
+        ? this.items.requeueUpgradedPrivateMessages({ limit: force ? 800 : 400 })
+        : { scanned: 0, requeued: 0 };
       const enqueued = this.items.enqueue({ limit: force ? 1200 : 400 });
       const analyzed = await this.items.analyze({ limit: force ? 40 : 24, immediate });
       const expired = this.items.expire();
+      const candidates = (enqueued.queued || 0) + (requeued.requeued || 0);
       this.store.run(
         'INSERT INTO scan_runs (id, started_at, finished_at, candidates, created, errors) VALUES (?, ?, ?, ?, ?, ?)',
         runId,
         startedAt,
         Date.now(),
-        enqueued.queued,
+        candidates,
         analyzed.created || 0,
         errors.join('\n')
       );
       return {
         runId,
-        candidates: enqueued.queued,
+        synced,
+        candidates,
+        requeued: requeued.requeued || 0,
         created: analyzed.created || 0,
         merged: analyzed.merged || 0,
         resolved: analyzed.resolved || 0,
@@ -142,7 +159,9 @@ export class TodoEngine {
     const now = Date.now();
     const order =
       sort === 'recent'
-        ? 'COALESCE(last_activity_at, updated_at) DESC'
+        ? `CASE WHEN due_at > 0 AND due_at < ${Number(now)} THEN 0 ELSE 1 END,
+           CASE WHEN COALESCE(is_pinned, 0) = 1 THEN 0 ELSE 1 END,
+           COALESCE(last_activity_at, updated_at, created_at) DESC`
         : `CASE WHEN due_at > 0 AND due_at < ${Number(now)} THEN 0 ELSE 1 END,
            CASE WHEN COALESCE(is_pinned, 0) = 1 THEN 0 ELSE 1 END,
            CASE responsibility WHEN 'direct' THEN 0 WHEN 'possible' THEN 1 ELSE 2 END,

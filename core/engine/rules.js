@@ -29,6 +29,31 @@ const HELP_KEYWORDS = [
   '超时', '接口', '500', '急', '问题', '不对', '失败', '解决', '支持', '怎么弄'
 ];
 
+/** 私聊场景下的纯寒暄/纯应答：整句没有实质工作诉求时归为仅讨论。 */
+const PRIVATE_CHITCHAT_PATTERNS = [
+  /^(?:(?:好(?:的|滴|嘞|哒|呀|吧)?|收到|明白|了解|知道了|可以|行(?:的|吧)?|没事|没问题|嗯+|哦+|啊+|额+|呃+|哈+|嘿+|嘻+|噗+|谢谢(?:啦|了|哈)?|感谢|辛苦了?|客气了?|加油|早安?|午安|晚安|拜拜|再见|88|666|ok|okay|roger|thx|thanks)[!！。.~～?？，,\s\u{1F300}-\u{1FAFF}]*){1,4}$/iu,
+  /^(?:(?:谁啊|哪个啊|什么啊|啥啊|在哪|结束了|都更了|已更|更完了|好了|搞定了|可以了|没了)[!！。.~～?？，,\s]*){1,3}$/u
+];
+
+/** 私聊工作信号：同事一对一派活常使用祈使句或陈述句（如"写sql""查土地和产权的交易数据的"）。 */
+const PRIVATE_WORK_PATTERNS = [
+  /\bsql\b/i, /\bselect\b/i, /\bupdate\b/i, /\bdelete\b/i, /\binsert\b/i, /\bsso\b/i, /\bapi\b/i,
+  /写|查一?下|查询|查.*数据|统计|导出|整理|修改|改一?下|更新|发布|部署|重启|配置|排查|核实|处理|验证|测试|整改|补丁|脚本|字段|报表|报告|审批|流程|提交|回退|同步|上线|提测|发我|给我|你(?:写|查|改|更|发|把|看|弄|搞|处理|确认|核实)|顺便|等着/
+];
+
+export function isPrivateChitChat(text) {
+  const value = String(text || '').trim();
+  if (!value) return true;
+  if (value.length > 24) return false;
+  return PRIVATE_CHITCHAT_PATTERNS.some((pattern) => pattern.test(value));
+}
+
+export function hasPrivateWorkSignal(text) {
+  const value = String(text || '').trim();
+  if (!value) return false;
+  return PRIVATE_WORK_PATTERNS.some((pattern) => pattern.test(value));
+}
+
 /** 请求 / 疑问 / 指派上下文——没有这些就只是讨论。 */
 const REQUEST_PATTERNS = [
   /[?？]/, /吗[\s，。]?$/, /呢[\s，。]?$/, /是否/, /能不能/, /能否/, /可不可以/, /怎么(弄|办|处理|回事)/,
@@ -234,12 +259,21 @@ export function classifyMessage({ message, conversation, context = {} }) {
   if (type === 3 && hasAssignContext(text)) {
     return { level: RESPONSIBILITY.direct, reason: '明确指派给我', quiet, unresponded, respondedBy };
   }
-  // 4) 私聊：按私聊规则，最终是否入队由时序决定
+  // 4) 私聊：一对一沟通除明显寒暄/极短闲聊外，工作指令与实质性消息默认交模型研判
   if (type === 1) {
-    if (!hasRequestContext(text) && !hasHelpKeyword(text)) {
+    const cleanText = stripQuotePrefix(text);
+    if (hasRequestContext(cleanText) || hasHelpKeyword(cleanText) || hasPrivateWorkSignal(cleanText)) {
+      return { level: RESPONSIBILITY.direct, reason: '私聊里对方提出请求或工作事项', quiet, unresponded, respondedBy };
+    }
+    if (isPrivateChitChat(cleanText)) {
       return { level: RESPONSIBILITY.discussion, reason: '私聊里的寒暄或闲聊', quiet, unresponded, respondedBy };
     }
-    return { level: RESPONSIBILITY.direct, reason: '私聊里对方提出请求', quiet, unresponded, respondedBy };
+    const stripped = cleanText.replace(/[\s，。！？,.!?~～…\-—()（）【】\[\]]+/g, '');
+    // 非寒暄的实质性长消息（>=10 字）交模型结合上下文判断是否需要建卡/合并
+    if (stripped.length >= 10 && !/^\[图片\]/.test(cleanText)) {
+      return { level: RESPONSIBILITY.direct, reason: '私聊实质性消息，交模型判断', quiet, unresponded, respondedBy };
+    }
+    return { level: RESPONSIBILITY.discussion, reason: '私聊里的寒暄或闲聊', quiet, unresponded, respondedBy };
   }
   // 5) 群聊弱信号：必须同时有请求上下文 + 我的项目 / 故障词
   if (hasRequestContext(text)) {

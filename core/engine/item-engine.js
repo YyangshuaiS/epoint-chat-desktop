@@ -26,7 +26,7 @@ import {
 } from './rules.js';
 import { resolveProjectForMessage, resolveProjectByPeople } from './project-people.js';
 
-export const GENERATOR_VERSION = 'items-v3';
+export const GENERATOR_VERSION = 'items-v4';
 
 const ITEM_SYSTEM = `你是开发者的工作助理，正在判断即时通讯里的一条消息该不该变成"我要推进的事项"。
 一个事项 = 一件需要我推进的事，不等于一条消息、一轮扫描或一个会话。
@@ -125,6 +125,90 @@ export class ItemEngine {
       }
     });
     return { queued, late, scanned: rows.length };
+  }
+
+  /**
+   * 规则升级迁移（幂等）：把历史窗口内由旧版规则误判为 discussion/attention 的私聊消息，
+   * 用当前规则重新预检；命中 direct 的重置为 pending 重新入队分析，其余原地升级版本号。
+   */
+  requeueUpgradedPrivateMessages({ limit = 400 } = {}) {
+    const now = Date.now();
+    const hours = Number(this.config.historyDirectHours) || 72;
+    const horizon = now - hours * 3600 * 1000;
+    const rows = this.store.all(
+      `SELECT ma.message_uid AS uid, ma.conversation_id AS conversationId,
+              m.sender_id AS senderId, m.sender_name AS senderName, m.direction AS direction,
+              m.message_type AS type, m.content_text AS text, m.sent_time AS sentTime,
+              m.mentioned_ids AS mentionedIds, m.mentioned_all AS mentionedAll, m.refer_user_id AS referUserId,
+              c.conversation_type AS conversationType, c.title AS convTitle, c.notification_status AS notificationStatus
+       FROM message_analysis ma
+       JOIN messages m ON m.message_uid = ma.message_uid
+       JOIN conversations c ON c.id = ma.conversation_id
+       WHERE c.conversation_type = 1
+         AND m.direction <> 1
+         AND m.sent_time > ?
+         AND ma.decision = 'attention'
+         AND ma.responsibility = 'discussion'
+         AND COALESCE(ma.generator_version, '') <> ?
+       ORDER BY m.sent_time DESC
+       LIMIT ?`,
+      horizon,
+      GENERATOR_VERSION,
+      Math.min(Math.max(Number(limit) || 400, 1), 1000)
+    );
+    if (!rows.length) return { scanned: 0, requeued: 0 };
+
+    let requeued = 0;
+    const myUserId = this.syncer ? this.syncer.myUserId() : '';
+    const selfNames = this.selfNames();
+    this.store.transaction(() => {
+      for (const row of rows) {
+        const message = {
+          uid: row.uid,
+          conversationId: row.conversationId,
+          senderId: row.senderId,
+          senderName: row.senderName,
+          direction: Number(row.direction),
+          type: row.type,
+          text: row.text,
+          sentTime: Number(row.sentTime),
+          mentioned: {
+            userIds: String(row.mentionedIds || '').split(',').filter(Boolean),
+            all: Number(row.mentionedAll) === 1
+          },
+          referUserId: row.referUserId || ''
+        };
+        const conversation = {
+          id: row.conversationId,
+          conversation_type: Number(row.conversationType || 1),
+          title: row.convTitle || '',
+          notification_status: Number(row.notificationStatus || 0)
+        };
+        const classified = classifyMessage({
+          message,
+          conversation,
+          context: { myUserId, selfNames, project: null, laterMessages: [], now }
+        });
+        if (classified.level === RESPONSIBILITY.direct) {
+          this.store.run(
+            `UPDATE message_analysis
+             SET decision = 'pending', responsibility = ?, next_retry_at = 0, error = '', generator_version = ?
+             WHERE message_uid = ?`,
+            classified.level,
+            GENERATOR_VERSION,
+            row.uid
+          );
+          requeued += 1;
+        } else {
+          this.store.run(
+            'UPDATE message_analysis SET generator_version = ? WHERE message_uid = ?',
+            GENERATOR_VERSION,
+            row.uid
+          );
+        }
+      }
+    });
+    return { scanned: rows.length, requeued };
   }
 
   /** 队列统计：面板上要能看出"还有多少没分析"。 */
@@ -399,79 +483,94 @@ export class ItemEngine {
   // ---------------------------------------------------------------- 模型决策
 
   async decide(batch, stats) {
-    const payload = batch.map((entry, index) => ({
-      index,
-      conversation: entry.conversation.title,
-      type: Number(entry.conversation.conversation_type) === 1 ? '私聊' : '群聊',
-      quiet: entry.classified.quiet ? '免打扰' : '正常提醒',
-      responsibility: entry.classified.level,
-      responsibilityReason: entry.classified.reason,
-      unresponded: entry.classified.unresponded,
-      project: entry.project ? entry.project.name : '',
-      projectLocked: entry.projectSource === 'pinned' || entry.projectSource === 'member',
-      projectDetail: entry.projectSource === 'pinned' && entry.project
-        ? `${entry.project.id}（会话固定绑定）`
-        : entry.projectSource === 'member'
-          ? `${entry.project.id}（按人员 ${entry.projectMember || entry.projectDetail}）`
-          : entry.project ? `${entry.project.id}（${entry.projectDetail || 'text'}）` : '',
-      candidates: entry.candidates.map((item) => ({
-        id: item.id,
-        title: item.title,
-        summary: item.summary,
-        status: item.status,
-        lastActivityAt: item.last_activity_at
-      })),
-      message: {
-        from: entry.message.senderName || entry.message.senderId,
-        time: entry.message.sentTime,
-        text: String(entry.message.text || '').slice(0, 300)
-      },
-      context: entry.contextMessages.map((item) => ({
-        from: Number(item.direction) === 1 ? '我' : item.sender_name || item.sender_id,
-        time: item.sent_time,
-        text: String(item.text || '').slice(0, 200)
-      }))
-    }));
+    const chunkSize = Math.min(Math.max(Number(this.config.llmBatchSize) || 5, 1), 8);
+    const projectNames = (this.config.projects || []).map((entry) => entry.name).filter(Boolean);
+    const system = ITEM_SYSTEM + `\n\n已配置项目：${projectNames.length ? projectNames.join(' / ') : '（无）'}`;
 
-    let results = [];
-    try {
-      const prompt = `下面每条都是需要我处理的即时通讯消息。请逐条判断并输出 JSON 数组，必须为每个 index 输出且只输出一项：\n\n${JSON.stringify(payload, null, 2)}`;
-      const projectNames = (this.config.projects || []).map((entry) => entry.name).filter(Boolean);
-      const system = ITEM_SYSTEM + `\n\n已配置项目：${projectNames.length ? projectNames.join(' / ') : '（无）'}`;
-      const parsed = await this.llm.completeJson({ system, prompt, maxTokens: 6000 });
-      results = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.items) ? parsed.items : [];
-      if (!results.length) throw new Error('模型没有返回数组');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      stats.llmFailed = true;
-      this.logger.warn(`事项决策失败，按责任级别兜底：${message}`);
-      for (const entry of batch) {
-        this.fallback(entry, message, stats);
+    for (let offset = 0; offset < batch.length; offset += chunkSize) {
+      const chunk = batch.slice(offset, offset + chunkSize);
+      // 每块实时刷新同会话候选事项：前一块刚建出的卡，后一块紧邻连发消息可直接 merge
+      if (offset > 0) {
+        for (const entry of chunk) {
+          entry.candidates = this.store.all(
+            "SELECT id, title, summary, status, last_activity_at FROM todos WHERE conversation_id = ? AND status IN ('open','waiting') AND merged_into IS NULL ORDER BY last_activity_at DESC LIMIT 5",
+            entry.conversation.id
+          );
+        }
       }
-      return;
-    }
 
-    // 一项输入一项决策：重复 index 只认第一条，缺失的走兜底
-    const seen = new Map();
-    for (const result of results) {
-      const index = Number(result && result.index);
-      if (!Number.isInteger(index) || index < 0 || index >= batch.length) continue;
-      if (seen.has(index)) continue;
-      seen.set(index, result);
-    }
-    for (let index = 0; index < batch.length; index += 1) {
-      const entry = batch[index];
-      const result = seen.get(index);
-      if (!result) {
-        this.fallback(entry, '模型没有为这条消息给出决策', stats);
-        continue;
-      }
+      const payload = chunk.map((entry, index) => ({
+        index,
+        conversation: entry.conversation.title,
+        type: Number(entry.conversation.conversation_type) === 1 ? '私聊' : '群聊',
+        quiet: entry.classified.quiet ? '免打扰' : '正常提醒',
+        responsibility: entry.classified.level,
+        responsibilityReason: entry.classified.reason,
+        unresponded: entry.classified.unresponded,
+        project: entry.project ? entry.project.name : '',
+        projectLocked: entry.projectSource === 'pinned' || entry.projectSource === 'member',
+        projectDetail: entry.projectSource === 'pinned' && entry.project
+          ? `${entry.project.id}（会话固定绑定）`
+          : entry.projectSource === 'member'
+            ? `${entry.project.id}（按人员 ${entry.projectMember || entry.projectDetail}）`
+            : entry.project ? `${entry.project.id}（${entry.projectDetail || 'text'}）` : '',
+        candidates: entry.candidates.map((item) => ({
+          id: item.id,
+          title: item.title,
+          summary: item.summary,
+          status: item.status,
+          lastActivityAt: item.last_activity_at
+        })),
+        message: {
+          from: entry.message.senderName || entry.message.senderId,
+          time: entry.message.sentTime,
+          text: String(entry.message.text || '').slice(0, 300)
+        },
+        context: entry.contextMessages.slice(-10).map((item) => ({
+          from: Number(item.direction) === 1 ? '我' : item.sender_name || item.sender_id,
+          time: item.sent_time,
+          text: String(item.text || '').slice(0, 180)
+        }))
+      }));
+
+      let results = [];
       try {
-        this.apply(entry, result, stats);
+        const prompt = `下面每条都是需要我处理的即时通讯消息。请逐条判断并直接输出 JSON 数组（不要长篇推理，必须为每个 index 输出且只输出一项）：\n\n${JSON.stringify(payload, null, 2)}`;
+        const parsed = await this.llm.completeJson({ system, prompt, maxTokens: 8192 });
+        results = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.items) ? parsed.items : [];
+        if (!results.length) throw new Error('模型没有返回数组');
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        this.logger.warn(`写入事项失败：${message}`);
-        this.retryLater(entry, message, stats);
+        stats.llmFailed = true;
+        this.logger.warn(`事项决策失败，按责任级别兜底：${message}`);
+        for (const entry of chunk) {
+          this.fallback(entry, message, stats);
+        }
+        continue;
+      }
+
+      // 一项输入一项决策：重复 index 只认第一条，缺失的走兜底
+      const seen = new Map();
+      for (const result of results) {
+        const index = Number(result && result.index);
+        if (!Number.isInteger(index) || index < 0 || index >= chunk.length) continue;
+        if (seen.has(index)) continue;
+        seen.set(index, result);
+      }
+      for (let index = 0; index < chunk.length; index += 1) {
+        const entry = chunk[index];
+        const result = seen.get(index);
+        if (!result) {
+          this.fallback(entry, '模型没有为这条消息给出决策', stats);
+          continue;
+        }
+        try {
+          this.apply(entry, result, stats);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          this.logger.warn(`写入事项失败：${message}`);
+          this.retryLater(entry, message, stats);
+        }
       }
     }
   }
@@ -550,9 +649,33 @@ export class ItemEngine {
     stats.processed += 1;
   }
 
-  /** 模型不可用：直接找我的走规则兜底卡，其余等待重试（绝不批量造卡）。 */
+  /** 模型不可用：直接找我的走规则兜底卡（同会话 15 分钟内连发自动并入同一张降级卡，避免批量造碎卡）。 */
   fallback(entry, reason, stats) {
     if (entry.classified.level === RESPONSIBILITY.direct) {
+      const sentTime = Number(entry.message.sentTime || Date.now());
+      const recentDegraded = this.store.get(
+        `SELECT * FROM todos
+         WHERE conversation_id = ? AND status IN ('open','waiting') AND merged_into IS NULL
+           AND analysis_status = 'degraded'
+           AND ABS(COALESCE(last_activity_at, created_at) - ?) <= ?
+         ORDER BY last_activity_at DESC LIMIT 1`,
+        entry.conversation.id,
+        sentTime,
+        15 * 60 * 1000
+      );
+      if (recentDegraded) {
+        this.mergeTodo(recentDegraded, entry, { confidence: 0.4 });
+        stats.merged += 1;
+        this.recordDecision(entry.row.uid, {
+          decision: 'merged',
+          todoId: recentDegraded.id,
+          responsibility: entry.classified.level,
+          error: `模型不可用，归并至近期兜底卡：${reason}`
+        });
+        stats.processed += 1;
+        return;
+      }
+
       const synth = synthesizeFallbackTodo({
         message: entry.message,
         conversation: entry.conversation,
@@ -987,11 +1110,8 @@ export class ItemEngine {
         const candidate = result.todoId ? entry.candidates.find((c) => c.id === String(result.todoId)) : null;
 
         if (decision === 'merge' && candidate) {
-          // 同批二次核验：目标卡必须仍处于活跃且未合并状态，严防互相合并成死环
-          const liveTarget = this.store.get(
-            "SELECT id, last_activity_at FROM todos WHERE id = ? AND status IN ('open','waiting') AND merged_into IS NULL",
-            candidate.id
-          );
+          // 沿 merged_into 链追踪最终存活目标卡（解决 A->B->C 链式合并漏合，同时严防自环）
+          const liveTarget = this.resolveLiveMergeTarget(candidate.id, entry.todo.id);
           if (liveTarget) {
             this.store.run(
               "UPDATE todos SET merged_into = ?, status = 'done', analysis_status = 'idle', updated_at = ? WHERE id = ?",
@@ -1004,11 +1124,20 @@ export class ItemEngine {
               last_activity_at: Math.max(Number(liveTarget.last_activity_at) || 0, Number(entry.message.sentTime) || 0)
             });
             this.addEvent(entry.todo.id, 'upgraded.merged', { targetTodoId: liveTarget.id });
+            if (entry.message.uid) {
+              this.recordDecision(entry.message.uid, {
+                decision: 'merged',
+                todoId: liveTarget.id,
+                responsibility: entry.todo.responsibility || 'direct',
+                decisions_json: result,
+                error: ''
+              });
+            }
             if (stats) stats.merged += 1;
             upgraded += 1;
             continue;
           }
-          // 目标卡刚被合并走了，则原地保留并精炼当前卡（绝不把两条都丢掉）
+          // 链上已无任何存活目标卡时，原地保留并精炼当前卡（绝不把两条都丢掉）
         }
 
         if (decision === 'resolved') {
@@ -1175,6 +1304,29 @@ export class ItemEngine {
       }
     }
     return { todos: todos.length, repaired, linked };
+  }
+
+  /** 沿 merged_into 链追踪最终存活的活跃目标卡（防死环、防自合）。 */
+  resolveLiveMergeTarget(targetId, selfTodoId) {
+    let cur = String(targetId || '');
+    const visited = new Set([String(selfTodoId || '')]);
+    for (let depth = 0; depth < 10 && cur; depth += 1) {
+      if (visited.has(cur)) return null;
+      visited.add(cur);
+      const row = this.store.get(
+        'SELECT id, status, merged_into, last_activity_at FROM todos WHERE id = ?',
+        cur
+      );
+      if (!row) return null;
+      if (!row.merged_into) {
+        if (row.status === 'open' || row.status === 'waiting') {
+          return { id: row.id, last_activity_at: row.last_activity_at };
+        }
+        return null;
+      }
+      cur = String(row.merged_into);
+    }
+    return null;
   }
 
   /** 一条消息最多归属一张活跃事项（多请求拆分靠 request_index）。 */

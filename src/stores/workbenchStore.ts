@@ -7,6 +7,18 @@ function errMsg(error: unknown): string {
 }
 
 export type QueueFilter = 'all' | 'actionable' | 'investigating' | 'private' | 'group';
+export type SortMode = 'recent' | 'queue';
+
+const SORT_STORAGE_KEY = 'workbench.sortMode';
+
+function loadSavedSortMode(): SortMode {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(SORT_STORAGE_KEY) : '';
+    return raw === 'queue' ? 'queue' : 'recent';
+  } catch {
+    return 'recent';
+  }
+}
 
 export interface TodoItem {
   id: string;
@@ -91,6 +103,7 @@ export interface TodoDetail {
 
 interface WorkbenchState {
   filter: QueueFilter;
+  sortMode: SortMode;
   search: string;
   items: TodoItem[];
   loadingList: boolean;
@@ -107,6 +120,7 @@ interface WorkbenchState {
   busyOp: string;
   stoppingInvestigation: boolean;
   setFilter: (filter: QueueFilter) => void;
+  setSortMode: (sortMode: SortMode) => Promise<void>;
   setSearch: (search: string) => void;
   setInspectorOpen: (open: boolean) => void;
   setInspectorTab: (tab: 'conclusion' | 'code') => void;
@@ -119,7 +133,9 @@ interface WorkbenchState {
   loadList: () => Promise<void>;
   selectTodo: (todoId: string) => Promise<void>;
   scanNow: () => Promise<{
+    synced?: number;
     candidates?: number;
+    requeued?: number;
     created?: number;
     merged?: number;
     resolved?: number;
@@ -142,6 +158,7 @@ interface WorkbenchState {
 
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   filter: 'all',
+  sortMode: loadSavedSortMode(),
   search: '',
   items: [],
   loadingList: false,
@@ -159,6 +176,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   stoppingInvestigation: false,
 
   setFilter: (filter) => set({ filter }),
+  setSortMode: async (sortMode) => {
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(SORT_STORAGE_KEY, sortMode);
+    } catch {
+      /* ignore */
+    }
+    set({ sortMode });
+    await get().loadList();
+  },
   setSearch: (search) => set({ search }),
   setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),
   setInspectorTab: (inspectorTab) => set({ inspectorTab }),
@@ -199,7 +225,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const seq = get().listReqSeq + 1;
     set({ loadingList: true, listReqSeq: seq });
     try {
-      const res = await invoke<TodoItem[] | { items?: TodoItem[] }>('listTodos', { status: 'open', limit: 150 });
+      const res = await invoke<TodoItem[] | { items?: TodoItem[] }>('listTodos', {
+        status: 'open',
+        limit: 150,
+        sort: get().sortMode
+      });
       // 丢弃过期异步响应，防止慢返回的旧列表覆写最新状态
       if (get().listReqSeq !== seq) return;
       const items = Array.isArray(res) ? res : (res?.items || []);
@@ -254,7 +284,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (get().busyOp) return {};
     set({ busyOp: 'scan' });
     try {
-      const res = await invoke<any>('scanTodos', { immediate: true });
+      const res = await invoke<any>('scanTodos', { immediate: true, syncFirst: true });
       await get().loadList();
       return res || {};
     } finally {

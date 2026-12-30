@@ -45,7 +45,7 @@ export function MessagesView() {
   const [loading, setLoading] = useState(false);
   const [summarizing, setSummarizing] = useState(false);
   const [summaryText, setSummaryText] = useState('');
-  const chatEndRef = useRef<HTMLDivElement>(null);
+  const chatScrollRef = useRef<HTMLDivElement>(null);
   const convReqSeqRef = useRef(0);
   const msgReqSeqRef = useRef(0);
   const selectedIdRef = useRef('');
@@ -95,7 +95,10 @@ export function MessagesView() {
       }
       scrollTimerRef.current = window.setTimeout(() => {
         scrollTimerRef.current = null;
-        chatEndRef.current?.scrollIntoView({ behavior: 'auto' });
+        const el = chatScrollRef.current;
+        if (el) {
+          el.scrollTop = el.scrollHeight;
+        }
       }, 30);
     } catch (e) {
       if (seq !== msgReqSeqRef.current) return;
@@ -200,7 +203,7 @@ export function MessagesView() {
   };
 
   return (
-    <div className="flex-1 min-h-0 flex">
+    <div className="flex-1 min-h-0 min-w-0 flex overflow-hidden">
       {/* 左侧 IM 会话列表 */}
       <aside
         className="w-[300px] shrink-0 flex flex-col border-r"
@@ -475,7 +478,7 @@ export function MessagesView() {
       </aside>
 
       {/* 右侧 IM 聊天主区 */}
-      <main className="flex-1 min-w-0 flex flex-col" style={{ backgroundColor: 'var(--bg-base)' }}>
+      <main className="flex-1 min-w-0 flex flex-col overflow-hidden" style={{ backgroundColor: 'var(--bg-base)' }}>
         {searchScope === 'remote' ? (
           !selectedRemote ? (
             <div className="flex-1 flex flex-col items-center justify-center gap-2" style={{ color: 'var(--text-muted)' }}>
@@ -612,7 +615,7 @@ export function MessagesView() {
               </div>
             ) : null}
 
-            <div className="flex-1 overflow-y-auto px-6 py-4">
+            <div ref={chatScrollRef} className="flex-1 overflow-y-auto overflow-x-hidden px-6 py-4">
               {!messages.length ? (
                 <div className="py-16 text-center text-[12px]" style={{ color: 'var(--text-muted)' }}>
                   该时间段内暂无消息记录
@@ -620,7 +623,6 @@ export function MessagesView() {
               ) : (
                 <ChatBubbleList messages={messages} keyword={keyword} />
               )}
-              <div ref={chatEndRef} />
             </div>
           </>
         )}

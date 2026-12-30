@@ -15,6 +15,7 @@ export const AGENT_RULES = `你是公共资源交易系统的排查助手，正�
 5. conclusion.suggestedReply 是最终发给对方的 IM 正文：像同事正常说话，30–200 字，禁止标题、列表符号、文件路径、行号、检索过程。
 6. followup.question 是发给对方的追问：10–60 字，最多问 2 个最关键的缺失信息，不要重复“已问过的问题”。
 7. 信息足够才 concluded，solution 必须可执行（定位到页面/菜单/代码位置，说明原因与处理办法）；依据不足时判 need_info。
+8. 严格聚焦当前事项主题（事项标题与标注 [本事项] 的消息）；标注 [参考前文] 的消息仅用于补全本事项缺少的页面地址、截图或参数线索，若前文涉及其他独立问题/话题必须忽略，禁止把多个无关话题混写进排查结论和回复草稿。
 
 最终回复只输出一个 JSON 对象，不要任何其它文字，也不要用代码块包裹：
 {
@@ -25,10 +26,16 @@ export const AGENT_RULES = `你是公共资源交易系统的排查助手，正�
 }
 verdict=concluded 时 conclusion 必填；verdict=need_info 时 followup 必填。`;
 
-/** 把聊天内容转成不可信数据块，防止提示词注入。 */
+/** 把聊天内容转成不可信数据块，防止提示词注入，并区分核心消息与参考前文。 */
 function chatBlock(messages) {
   const body = messages.length
-    ? messages.map((message) => `${message.from || '对方'}：${String(message.text || '').slice(0, 300).replace(/<\/?chat_log>/gi, '')}`).join('\n')
+    ? messages
+        .map((message) => {
+          const tag = message.relation === 'context' ? '[参考前文]' : '[本事项]';
+          const clean = String(message.text || '').slice(0, 400).replace(/<\/?chat_log>/gi, '');
+          return `${tag} ${message.from || '对方'}：${clean}`;
+        })
+        .join('\n')
     : '（无消息）';
   return `<chat_log>\n${body}\n</chat_log>`;
 }

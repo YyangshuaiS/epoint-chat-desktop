@@ -165,7 +165,7 @@ export function App() {
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden" style={{ backgroundColor: 'var(--bg-base)' }}>
       <TitleBar onOpenPalette={() => setPaletteOpen(true)} />
-      <div className="flex-1 min-h-0 flex">
+      <div className="flex-1 min-h-0 min-w-0 flex overflow-hidden">
         <NavRail />
         {tab === 'workbench' ? <WorkbenchView /> : null}
         {tab === 'messages' ? <MessagesView /> : null}

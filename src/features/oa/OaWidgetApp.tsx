@@ -271,7 +271,8 @@ export function OaWidgetApp() {
     try {
       const res = await invoke<TodoItem[] | { items?: TodoItem[] }>('listTodos', {
         status: 'open',
-        limit: 150
+        limit: 150,
+        sort: 'recent'
       });
       if (!mountedRef.current || seq !== todoReqSeqRef.current) return;
       const list = Array.isArray(res) ? res : res?.items || [];
@@ -562,7 +563,7 @@ export function OaWidgetApp() {
     if (busy === 'scan-todos') return;
     setBusy('scan-todos');
     try {
-      await invoke('scanTodos', { immediate: true });
+      await invoke('scanTodos', { immediate: true, syncFirst: true });
       await loadTodos(true);
       setError('');
     } catch (e) {

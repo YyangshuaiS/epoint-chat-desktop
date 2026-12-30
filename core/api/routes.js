@@ -136,7 +136,8 @@ export function createApi(deps) {
     async scanTodos(args) {
       return todo.scan({
         force: Boolean(args && args.force),
-        immediate: Boolean(args && args.immediate)
+        immediate: Boolean(args && args.immediate),
+        syncFirst: Boolean(args && args.syncFirst)
       });
     },
 

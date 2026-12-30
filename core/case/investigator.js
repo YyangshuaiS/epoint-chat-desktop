@@ -48,6 +48,7 @@ const INVEST_SYSTEM = `你是新点公共资源交易系统的排查助手，正
 4. followup.question 是发给对方的追问：20–60 字，最多问 2 个最关键的缺失信息，不要重复"已问过的问题"里的问题。
 5. 引用代码只能来自"检索命中"，且只写进 evidenceUsed，不进正文。
 6. 对方已明确表示问题解决时，直接判 concluded，solution 写明对方已确认解决。
+7. 严格聚焦当前事项主题（事项标题与标注 [本事项] 的消息）；标注 [参考前文] 的消息仅用于补全本事项背景，若涉及其他独立话题必须忽略，禁止把多个无关事项混写进排查结论。
 
 输出 JSON 对象：
 {
@@ -133,11 +134,12 @@ export class Investigator {
 
   // ---------------------------------------------------------------- 排查控制
 
-  /** 开始（或重新开始）排查：reset=true 时轮次归零、清结论。 */
+  /** 开始（或重新开始）排查：reset=true 时轮次归零、清结论与旧 Agent 会话。 */
   async start(todoId, { reset = false } = {}) {
     const item = this.caseRunner.createFromTodo(todoId);
     if (reset) {
       this.patchCase(item.id, { round: 0, conclusion_json: '', awaiting_since: 0, last_reply_at: 0 });
+      this.store.run('DELETE FROM settings WHERE key = ?', `claudeSession:${item.id}`);
     }
     this.addTodoEvent(todoId, 'invest.start', { reset });
     return this.runRound(item.id, { reason: reset ? 'reset' : 'manual' });
@@ -460,9 +462,14 @@ export class Investigator {
     return [
       card,
       '',
-      '## 会话消息记录（按时间升序；"我"是经办人）',
+      '## 会话消息记录（按时间升序；"我"是经办人；[本事项] 为核心诉求，[参考前文] 仅供补充背景）',
       messages.length
-        ? messages.map((message) => `${message.from || '对方'}：${String(message.text || '').slice(0, 300)}`).join('\n')
+        ? messages
+            .map((message) => {
+              const tag = message.relation === 'context' ? '[参考前文]' : '[本事项]';
+              return `${tag} ${message.from || '对方'}：${String(message.text || '').slice(0, 400)}`;
+            })
+            .join('\n')
         : '（无消息）',
       '',
       '## 历史轮次已问过的问题（不要重复问）',

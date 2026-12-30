@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   Sparkles,
@@ -17,7 +17,10 @@ import {
   FileCode,
   Star,
   CalendarClock,
-  ExternalLink
+  ExternalLink,
+  ArrowDownWideNarrow,
+  Maximize2,
+  Minimize2
 } from 'lucide-react';
 import { useWorkbenchStore, type QueueFilter, type TodoItem } from '../../stores/workbenchStore';
 import { useAppStore } from '../../stores/appStore';
@@ -41,6 +44,22 @@ const INVEST_BADGE: Record<string, { label: string; color: string; bg: string }>
   stopped: { label: '已停止', color: 'var(--warning)', bg: 'var(--warning-soft)' }
 };
 
+const INSPECTOR_WIDTH_KEY = 'workbench.inspectorWidth';
+const INSPECTOR_DEFAULT_WIDTH = 380;
+const INSPECTOR_WIDE_WIDTH = 640;
+const INSPECTOR_MIN_WIDTH = 300;
+const INSPECTOR_MAX_WIDTH = 820;
+
+function loadInspectorWidth(): number {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? Number(localStorage.getItem(INSPECTOR_WIDTH_KEY)) : NaN;
+    if (Number.isFinite(raw) && raw >= INSPECTOR_MIN_WIDTH && raw <= INSPECTOR_MAX_WIDTH) return raw;
+  } catch {
+    /* ignore */
+  }
+  return INSPECTOR_DEFAULT_WIDTH;
+}
+
 function isActionable(item: TodoItem): boolean {
   return (
     item.investStatus === 'concluded' ||
@@ -54,6 +73,7 @@ export function WorkbenchView() {
   const setTab = useAppStore((s) => s.setTab);
   const {
     filter,
+    sortMode,
     search,
     items,
     loadingList,
@@ -66,6 +86,7 @@ export function WorkbenchView() {
     debounces,
     busyOp,
     setFilter,
+    setSortMode,
     setSearch,
     setInspectorOpen,
     setInspectorTab,
@@ -97,6 +118,54 @@ export function WorkbenchView() {
   const [nowMs, setNowMs] = useState(Date.now());
   const [projectOptions, setProjectOptions] = useState<Array<{ id: string; name: string }>>([]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
+  const [inspectorWidth, setInspectorWidth] = useState<number>(loadInspectorWidth);
+  const [resizingInspector, setResizingInspector] = useState(false);
+  const inspectorWidthRef = useRef(inspectorWidth);
+
+  useEffect(() => {
+    inspectorWidthRef.current = inspectorWidth;
+  }, [inspectorWidth]);
+
+  const persistInspectorWidth = (next: number) => {
+    const maxAllowed = Math.min(INSPECTOR_MAX_WIDTH, Math.max(INSPECTOR_MIN_WIDTH, Math.floor(window.innerWidth * 0.6)));
+    const clamped = Math.round(Math.min(Math.max(next, INSPECTOR_MIN_WIDTH), maxAllowed));
+    setInspectorWidth(clamped);
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(INSPECTOR_WIDTH_KEY, String(clamped));
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const handleInspectorResizeStart = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = inspectorWidthRef.current;
+    setResizingInspector(true);
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const onMove = (ev: MouseEvent) => {
+      const delta = startX - ev.clientX;
+      const maxAllowed = Math.min(INSPECTOR_MAX_WIDTH, Math.max(INSPECTOR_MIN_WIDTH, Math.floor(window.innerWidth * 0.6)));
+      const clamped = Math.round(Math.min(Math.max(startWidth + delta, INSPECTOR_MIN_WIDTH), maxAllowed));
+      setInspectorWidth(clamped);
+    };
+
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+      setResizingInspector(false);
+      persistInspectorWidth(inspectorWidthRef.current);
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   useEffect(() => {
     invoke<any>('getSettings')
@@ -212,7 +281,7 @@ export function WorkbenchView() {
   };
 
   return (
-    <div className="flex-1 min-h-0 flex">
+    <div className="flex-1 min-h-0 min-w-0 flex overflow-hidden">
       {/* 左栏：行动分流队列 */}
       <section
         className="w-[330px] shrink-0 flex flex-col border-r"
@@ -256,10 +325,11 @@ export function WorkbenchView() {
                 onClick={async () => {
                   try {
                     const res = await scanNow();
+                    const syncPrefix = res?.synced ? `同步 ${res.synced} 条，` : '';
                     if (res?.errors?.length) {
-                      notify('warning', `分析完成（新增 ${res.created || 0}，合并 ${res.merged || 0}），部分异常：${res.errors[0]}`);
+                      notify('warning', `分析完成（${syncPrefix}新增 ${res.created || 0}，合并 ${res.merged || 0}），部分异常：${res.errors[0]}`);
                     } else {
-                      notify('success', `分析完成：候选 ${res?.candidates || 0} 条，新增 ${res?.created || 0}、合并 ${res?.merged || 0}、关注 ${res?.attention || 0}`);
+                      notify('success', `分析完成：${syncPrefix}候选 ${res?.candidates || 0} 条，新增 ${res?.created || 0}、合并 ${res?.merged || 0}、关注 ${res?.attention || 0}`);
                     }
                   } catch (e) {
                     notify('error', e instanceof Error ? e.message : String(e));
@@ -268,6 +338,7 @@ export function WorkbenchView() {
                 disabled={Boolean(busyOp)}
                 className="px-2 h-6 rounded text-[11px] font-medium text-white disabled:opacity-50 cursor-pointer"
                 style={{ backgroundColor: 'var(--brand)' }}
+                title="先增量同步最新消息，再立即分析待处理队列"
               >
                 {busyOp === 'scan' ? '分析中…' : '分析新消息'}
               </button>
@@ -289,25 +360,36 @@ export function WorkbenchView() {
             />
           </div>
 
-          <div className="flex flex-wrap gap-1">
-            {FILTER_PILLS.map((pill) => {
-              const active = filter === pill.id;
-              return (
-                <button
-                  key={pill.id}
-                  onClick={() => setFilter(pill.id)}
-                  className="px-2 py-0.5 rounded-md text-[11px] transition-colors cursor-pointer"
-                  style={{
-                    backgroundColor: active ? 'var(--brand-soft)' : 'var(--bg-elevated)',
-                    color: active ? 'var(--brand)' : 'var(--text-secondary)',
-                    fontWeight: active ? 600 : 400
-                  }}
-                >
-                  {pill.label}
-                  {pill.id === 'actionable' && actionableCount > 0 ? ` ${actionableCount}` : ''}
-                </button>
-              );
-            })}
+          <div className="flex items-center justify-between gap-1">
+            <div className="flex flex-wrap gap-1">
+              {FILTER_PILLS.map((pill) => {
+                const active = filter === pill.id;
+                return (
+                  <button
+                    key={pill.id}
+                    onClick={() => setFilter(pill.id)}
+                    className="px-2 py-0.5 rounded-md text-[11px] transition-colors cursor-pointer"
+                    style={{
+                      backgroundColor: active ? 'var(--brand-soft)' : 'var(--bg-elevated)',
+                      color: active ? 'var(--brand)' : 'var(--text-secondary)',
+                      fontWeight: active ? 600 : 400
+                    }}
+                  >
+                    {pill.label}
+                    {pill.id === 'actionable' && actionableCount > 0 ? ` ${actionableCount}` : ''}
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              onClick={() => setSortMode(sortMode === 'recent' ? 'queue' : 'recent')}
+              className="shrink-0 flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] border hover:bg-[var(--bg-hover)] cursor-pointer"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+              title={sortMode === 'recent' ? '当前：最新活跃优先（点击切为最早待办优先）' : '当前：最早待办优先（点击切为最新活跃优先）'}
+            >
+              <ArrowDownWideNarrow className="w-3 h-3" />
+              <span>{sortMode === 'recent' ? '最新' : '最早'}</span>
+            </button>
           </div>
         </div>
 
@@ -855,32 +937,64 @@ export function WorkbenchView() {
         )}
       </main>
 
-      {/* 右栏：可折叠 Inspector 抽屉 */}
+      {/* 右栏：可拖拽调整宽度的 Inspector 抽屉 */}
       {inspectorOpen && todo ? (
         <aside
-          className="w-[320px] shrink-0 flex flex-col border-l"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+          className="relative shrink-0 flex flex-col border-l"
+          style={{
+            width: `${inspectorWidth}px`,
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)'
+          }}
         >
-          <div className="h-10 px-3 border-b flex items-center gap-2" style={{ borderColor: 'var(--border-subtle)' }}>
+          {/* 左边缘拖拽手柄：拖动调宽，双击恢复默认 */}
+          <div
+            onMouseDown={handleInspectorResizeStart}
+            onDoubleClick={() => persistInspectorWidth(INSPECTOR_DEFAULT_WIDTH)}
+            title="拖拽调整右侧面板宽度（双击恢复默认）"
+            className="group absolute left-0 top-0 bottom-0 w-1.5 -ml-[3px] z-20 cursor-col-resize flex items-center justify-center"
+          >
+            <div
+              className={`w-[2px] h-full transition-colors ${resizingInspector ? 'bg-[var(--brand)]' : 'bg-transparent group-hover:bg-[var(--brand)]/60'}`}
+            />
+          </div>
+
+          <div className="h-10 px-3 border-b flex items-center justify-between gap-2" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => setInspectorTab('conclusion')}
+                className="px-2.5 py-1 rounded text-[12px] font-medium cursor-pointer"
+                style={{
+                  backgroundColor: inspectorTab === 'conclusion' ? 'var(--brand-soft)' : 'transparent',
+                  color: inspectorTab === 'conclusion' ? 'var(--brand)' : 'var(--text-secondary)'
+                }}
+              >
+                结论与证据
+              </button>
+              <button
+                onClick={() => setInspectorTab('code')}
+                className="px-2.5 py-1 rounded text-[12px] font-medium cursor-pointer"
+                style={{
+                  backgroundColor: inspectorTab === 'code' ? 'var(--brand-soft)' : 'transparent',
+                  color: inspectorTab === 'code' ? 'var(--brand)' : 'var(--text-secondary)'
+                }}
+              >
+                项目代码排查
+              </button>
+            </div>
             <button
-              onClick={() => setInspectorTab('conclusion')}
-              className="px-2.5 py-1 rounded text-[12px] font-medium cursor-pointer"
-              style={{
-                backgroundColor: inspectorTab === 'conclusion' ? 'var(--brand-soft)' : 'transparent',
-                color: inspectorTab === 'conclusion' ? 'var(--brand)' : 'var(--text-secondary)'
-              }}
+              onClick={() =>
+                persistInspectorWidth(inspectorWidth >= INSPECTOR_WIDE_WIDTH - 40 ? INSPECTOR_DEFAULT_WIDTH : INSPECTOR_WIDE_WIDTH)
+              }
+              className="w-6 h-6 rounded flex items-center justify-center hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+              style={{ color: 'var(--text-secondary)' }}
+              title={inspectorWidth >= INSPECTOR_WIDE_WIDTH - 40 ? '恢复默认宽度' : '加宽面板以便阅读结论与代码'}
             >
-              结论与证据
-            </button>
-            <button
-              onClick={() => setInspectorTab('code')}
-              className="px-2.5 py-1 rounded text-[12px] font-medium cursor-pointer"
-              style={{
-                backgroundColor: inspectorTab === 'code' ? 'var(--brand-soft)' : 'transparent',
-                color: inspectorTab === 'code' ? 'var(--brand)' : 'var(--text-secondary)'
-              }}
-            >
-              项目代码排查
+              {inspectorWidth >= INSPECTOR_WIDE_WIDTH - 40 ? (
+                <Minimize2 className="w-3.5 h-3.5" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" />
+              )}
             </button>
           </div>
 
@@ -894,21 +1008,21 @@ export function WorkbenchView() {
                   </div>
                   <div>
                     <div className="text-[11px] mb-0.5" style={{ color: 'var(--text-muted)' }}>问题定位</div>
-                    <div className="text-[12px] p-2 rounded border" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+                    <div className="text-[12px] p-2 rounded border break-words [overflow-wrap:anywhere] select-text" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
                       {inv.conclusion.problem || '—'}
                     </div>
                   </div>
                   {inv.conclusion.cause ? (
                     <div>
                       <div className="text-[11px] mb-0.5" style={{ color: 'var(--text-muted)' }}>原因分析</div>
-                      <div className="text-[12px] p-2 rounded border whitespace-pre-wrap" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+                      <div className="text-[12px] p-2 rounded border whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-text" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
                         {inv.conclusion.cause}
                       </div>
                     </div>
                   ) : null}
                   <div>
                     <div className="text-[11px] mb-0.5" style={{ color: 'var(--text-muted)' }}>解决方案</div>
-                    <div className="text-[12px] p-2 rounded border whitespace-pre-wrap" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+                    <div className="text-[12px] p-2 rounded border whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-text" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
                       {inv.conclusion.solution || '—'}
                     </div>
                   </div>

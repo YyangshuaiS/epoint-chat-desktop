@@ -300,6 +300,15 @@ export async function createDesktopRuntime(): Promise<DesktopRuntime> {
     logger.warn(`降级事项内容修复失败：${error instanceof Error ? error.message : String(error)}`);
   }
 
+  try {
+    const requeued = items.requeueUpgradedPrivateMessages();
+    if (requeued.requeued) {
+      logger.info(`规则升级迁移：已重新入队 ${requeued.requeued} 条近期私聊消息`);
+    }
+  } catch (error) {
+    logger.warn(`私聊规则升级迁移失败：${error instanceof Error ? error.message : String(error)}`);
+  }
+
   const todo = new TodoEngine({ store, config, llm, logger, syncer, items });
   const report = new ReportEngine({ store, config, llm, logger });
   const caseRunner = new CaseRunner({ store, config, llm, logger, syncer });

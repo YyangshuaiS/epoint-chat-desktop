@@ -431,6 +431,121 @@ check('精炼后标题更新为 AI 标题', afterUpgrade.title, '点选测试环
 check('精炼后类别更新为 ops 且状态回到 idle', afterUpgrade.category === 'ops' && afterUpgrade.analysisStatus === 'idle', true);
 llm.completeJson = origCompleteJson;
 
+// ---- 16. 私聊祈使句/陈述句派活识别 + 旧版误判迁移 + recent 排序 ----
+addConversation({ id: '1_wei', title: '魏爱文' });
+addMessage({ conversationId: '1_wei', text: '写sql', sentTime: now - 2 * HOUR, senderName: '魏爱文' });
+addMessage({ conversationId: '1_wei', text: '查土地和产权的 交易数据的', sentTime: now - 2 * HOUR + 1000, senderName: '魏爱文' });
+addMessage({ conversationId: '1_wei', text: '哈哈哈好的', sentTime: now - 2 * HOUR + 2000, senderName: '魏爱文' });
+result = await drain();
+const weiSqlTodo = todos.list({ status: 'open' }).find((item) => item.conversationId === '1_wei');
+check('私聊陈述句/祈使句派活（写sql/查数据）能正常建卡', Boolean(weiSqlTodo), true);
+const chatRow = store.get("SELECT decision, responsibility FROM message_analysis ma JOIN messages m ON m.message_uid = ma.message_uid WHERE m.conversation_id = '1_wei' AND m.content_text = '哈哈哈好的'");
+check('私聊纯寒暄（哈哈哈好的）仍判为 discussion/attention', chatRow && chatRow.decision === 'attention' && chatRow.responsibility === 'discussion', true);
+
+// 模拟旧版 items-v3 误判的私聊工作消息，验证 requeueUpgradedPrivateMessages 幂等捞回
+addConversation({ id: '1_wei_old', title: '老私聊' });
+const oldWorkUid = addMessage({ conversationId: '1_wei_old', text: '你写我那个sql', sentTime: now - 1 * HOUR, senderName: '魏爱文' });
+const oldChatUid = addMessage({ conversationId: '1_wei_old', text: '哦哦哦', sentTime: now - 1 * HOUR + 1000, senderName: '魏爱文' });
+store.run(
+  `INSERT INTO message_analysis (message_uid, conversation_id, decision, responsibility, analyzed_at, error, created_at, generator_version)
+   VALUES (?, '1_wei_old', 'attention', 'discussion', ?, '仅讨论，保留消息即可', ?, 'items-v3')`,
+  oldWorkUid, now, now
+);
+store.run(
+  `INSERT INTO message_analysis (message_uid, conversation_id, decision, responsibility, analyzed_at, error, created_at, generator_version)
+   VALUES (?, '1_wei_old', 'attention', 'discussion', ?, '仅讨论，保留消息即可', ?, 'items-v3')`,
+  oldChatUid, now, now
+);
+const mig1 = items.requeueUpgradedPrivateMessages();
+check('旧版误判私聊工作消息被重新入队', mig1.requeued, 1);
+const mig2 = items.requeueUpgradedPrivateMessages();
+check('旧版迁移幂等不重复入队', mig2.requeued, 0);
+const oldChatAfter = store.get('SELECT decision FROM message_analysis WHERE message_uid = ?', oldChatUid);
+check('旧版纯寒暄不误入队', oldChatAfter && oldChatAfter.decision, 'attention');
+const afterMigScan = await todos.scan({ immediate: true });
+check('捞回的旧版私聊工作消息成功建卡', afterMigScan.created, 1);
+
+// 验证 recent 排序：置顶 > 最新活跃倒序
+const recentBeforePin = todos.list({ status: 'open', sort: 'recent' });
+check(
+  'recent 排序默认按最新活跃时间倒序',
+  recentBeforePin.length >= 2 && recentBeforePin[0].lastActivityAt >= recentBeforePin[1].lastActivityAt,
+  true
+);
+const oldestOpen = recentBeforePin[recentBeforePin.length - 1];
+store.run('UPDATE todos SET is_pinned = 1 WHERE id = ?', oldestOpen.id);
+const recentAfterPin = todos.list({ status: 'open', sort: 'recent' });
+check('recent 排序下置顶事项优先于非置顶', recentAfterPin[0].id, oldestOpen.id);
+
+// ---- 17. decide 分块刷新候选 + fallback 同会话连发防碎卡 + upgradeDegraded 链式合并 ----
+addConversation({ id: '1_burst', title: '连发测试' });
+addMessage({ conversationId: '1_burst', text: '写sql查询数据A', sentTime: now - 5 * 60000, senderName: '连发测试' });
+addMessage({ conversationId: '1_burst', text: '查土地和产权的 交易数据的B', sentTime: now - 5 * 60000 + 2000, senderName: '连发测试' });
+addMessage({ conversationId: '1_burst', text: '统计字段包含出让面积和挂牌金额C', sentTime: now - 5 * 60000 + 4000, senderName: '连发测试' });
+const savedLlm = llm.completeJson;
+llm.completeJson = async () => {
+  throw new Error('DeepSeek 返回空内容（finish_reason=length）');
+};
+const burstFallback = await todos.scan({ immediate: true });
+check('模型失败兜底时连发 3 条只建 1 张卡', burstFallback.created, 1);
+check('模型失败兜底时其余 2 条自动归并', burstFallback.merged, 2);
+check('连发会话只有 1 张活跃降级卡', todos.list({ status: 'open' }).filter((x) => x.conversationId === '1_burst').length, 1);
+llm.completeJson = savedLlm;
+
+// 链式合并：A -> B -> C，其中 B 先被合入 C，随后 A 指向 B 时应自动追踪到存活的 C
+addConversation({ id: '1_chain', title: '链式合并测试' });
+const uidC = addMessage({ conversationId: '1_chain', text: '查土地和产权数据', sentTime: now - 30 * 60000, senderName: '链式合并测试' });
+const uidB = addMessage({ conversationId: '1_chain', text: '写sql', sentTime: now - 29 * 60000, senderName: '链式合并测试' });
+const uidA = addMessage({ conversationId: '1_chain', text: '国土 select a from t', sentTime: now - 28 * 60000, senderName: '链式合并测试' });
+const mkDeg = (id, uid, title, t) => {
+  store.run(
+    `INSERT INTO todos (id, conversation_id, title, summary, project_id, category, priority, status, ask, confidence,
+       source_msg_uids, created_at, updated_at, topic_key, responsibility, first_source_at, last_activity_at,
+       needs_action_since, analysis_status, version, notification_status, last_message_uid, anchor_message_uid, request_index)
+     VALUES (?, '1_chain', ?, ?, '', 'other', 'normal', 'open', '', 0.4, ?, ?, ?, ?, 'direct', ?, ?, ?, 'degraded', 1, 0, ?, ?, 0)`,
+    id, title, title, JSON.stringify([uid]), t, t, `deg:${id}`, t, t, t, uid, uid
+  );
+  store.run(
+    "INSERT OR REPLACE INTO message_analysis (message_uid, conversation_id, decision, todo_id, responsibility, analyzed_at, created_at, generator_version) VALUES (?, '1_chain', 'created', ?, 'direct', ?, ?, 'items-v4')",
+    uid, id, t, t
+  );
+};
+mkDeg('todo-chain-c', uidC, '查土地和产权数据', now - 30 * 60000);
+mkDeg('todo-chain-b', uidB, '写sql', now - 29 * 60000);
+mkDeg('todo-chain-a', uidA, '国土', now - 28 * 60000);
+// 让 B 先合并进 C，A 在同批或后批里仍指向 B
+store.run("UPDATE todos SET analysis_status = 'idle' WHERE id = 'todo-chain-c'");
+llm.completeJson = async ({ prompt }) => {
+  const payload = JSON.parse(prompt.slice(prompt.indexOf('[')));
+  return payload.map((item, idx) => {
+    const text = String(item.message.text || '');
+    if (text.includes('写sql')) return { index: idx, decision: 'merge', todoId: 'todo-chain-c', confidence: 0.9 };
+    if (text.includes('国土')) return { index: idx, decision: 'merge', todoId: 'todo-chain-b', confidence: 0.9 };
+    return { index: idx, decision: 'new', title: text.slice(0, 16), summary: text, category: 'other', priority: 'normal', confidence: 0.9 };
+  });
+};
+// 让 B 排在 A 前面被处理（last_activity_at 降序：把 B 调得比 A 新一点以确保同批 B 先合并进 C）
+store.run('UPDATE todos SET last_activity_at = ? WHERE id = ?', now - 27 * 60000, 'todo-chain-b');
+await items.upgradeDegraded({ limit: 10 });
+const chainOpen = todos.list({ status: 'open' }).filter((x) => x.conversationId === '1_chain');
+const chainARow = store.get('SELECT status, merged_into FROM todos WHERE id = ?', 'todo-chain-a');
+check('链式合并 A->B->C 后仅保留 1 张存活卡 C', chainOpen.length === 1 && chainOpen[0].id === 'todo-chain-c', true);
+check('链式合并把 A 正确归并到最终目标 C', chainARow && chainARow.merged_into === 'todo-chain-c' && chainARow.status === 'done', true);
+llm.completeJson = savedLlm;
+
+// 验证 decide 按小块分批调用并跨块刷新候选
+const savedBatchSize = config.llmBatchSize;
+config.llmBatchSize = 2;
+addConversation({ id: '1_chunk', title: '分块测试' });
+addMessage({ conversationId: '1_chunk', text: '写sql统计1', sentTime: now - 2 * 60000, senderName: '分块测试' });
+addMessage({ conversationId: '1_chunk', text: '[merge] 写sql统计2', sentTime: now - 2 * 60000 + 1000, senderName: '分块测试' });
+addMessage({ conversationId: '1_chunk', text: '[merge] 写sql统计3', sentTime: now - 2 * 60000 + 2000, senderName: '分块测试' });
+const callsBeforeChunk = llm.calls;
+const chunkRes = await todos.scan({ immediate: true });
+check('3 条消息在 batchSize=2 时拆为 2 次模型调用', llm.calls - callsBeforeChunk, 2);
+check('跨块刷新候选后第 3 条直接合并进第 1 块建出的卡', chunkRes.merged >= 1, true);
+config.llmBatchSize = savedBatchSize;
+
 console.log(`\n共 ${failures} 项失败`);
 store.close();
 rmSync(dir, { recursive: true, force: true });

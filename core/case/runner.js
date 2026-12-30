@@ -513,7 +513,14 @@ export class CaseRunner {
   extractFacts(item) {
     const context = item.context || {};
     const messages = context.messages || [];
-    const rawText = [item.title || '', context.lastMessage || '', ...messages.map((message) => message.text)]
+    const coreMessages = messages.filter((message) => message && message.relation !== 'context');
+    const contextMessages = messages.filter((message) => message && message.relation === 'context');
+    const coreBody = coreMessages.map((message) => message.text).filter(Boolean).join('\n');
+    // 优先从本事项核心消息抽取关键词，避免无关前文里的类名/接口污染检索；核心信息较短或缺少线索时再辅以同窗口前文
+    const selectedMessages = coreMessages.length
+      ? (coreBody.trim().length < 24 ? [...contextMessages, ...coreMessages] : coreMessages)
+      : messages;
+    const rawText = [item.title || '', context.lastMessage || '', ...selectedMessages.map((message) => message.text)]
       .filter(Boolean)
       .join('\n')
       .slice(0, 6000);
@@ -591,23 +598,70 @@ export class CaseRunner {
     return { project: null, source: '', memberLabel: '', detail: '' };
   }
 
-  /** 事项的来源消息（按时间升序），没有关系记录时回退到会话最近消息。 */
+  /**
+   * 事项的来源消息（按时间升序），没有关系记录时回退到会话最近消息。
+   * 话题边界隔离：剔除属于同会话其他独立事项的核心消息，以及位于「上一个独立事项」及之前的历史 context 前文，
+   * 避免把前面已拆分出的无关话题带入当前事项的排查结论；同会话无前序独立事项时完整保留参考前文（如页面地址）。
+   */
   todoMessages(todoId) {
+    const todo = this.store.get('SELECT conversation_id FROM todos WHERE id = ?', todoId);
     const rows = this.store.all(
-      `SELECT m.message_uid AS uid, m.sender_name AS senderName, m.direction, m.content_text AS text, m.sent_time AS sentTime
+      `SELECT tm.relation AS relation, m.message_uid AS uid, m.sender_name AS senderName,
+              m.direction, m.content_text AS text, m.sent_time AS sentTime,
+              EXISTS (
+                SELECT 1 FROM todo_messages tm2
+                JOIN todos t2 ON t2.id = tm2.todo_id
+                WHERE tm2.message_uid = tm.message_uid
+                  AND tm2.todo_id <> tm.todo_id
+                  AND tm2.relation <> 'context'
+                  AND t2.merged_into IS NULL
+              ) AS belongsOtherTodo
        FROM todo_messages tm JOIN messages m ON m.message_uid = tm.message_uid
        WHERE tm.todo_id = ? ORDER BY m.sent_time DESC LIMIT 30`,
       todoId
     );
     if (rows.length) {
-      return rows.reverse().map((row) => ({
+      const ordered = rows.reverse();
+      const coreRows = ordered.filter((row) => row.relation !== 'context');
+      const firstCoreTime = coreRows.length
+        ? coreRows.reduce((min, row) => {
+            const t = Number(row.sentTime || 0);
+            return t && (!min || t < min) ? t : min;
+          }, 0)
+        : 0;
+      // 找出同会话在本事项之前的上一个独立事项的最晚核心消息时间，作为话题硬分界线
+      let prevOtherTodoTime = 0;
+      if (todo && todo.conversation_id && firstCoreTime > 0) {
+        const boundary = this.store.get(
+          `SELECT MAX(tm2.sent_time) AS t
+           FROM todo_messages tm2
+           JOIN todos t2 ON t2.id = tm2.todo_id
+           WHERE t2.conversation_id = ?
+             AND t2.id <> ?
+             AND t2.merged_into IS NULL
+             AND tm2.relation <> 'context'
+             AND tm2.sent_time < ?`,
+          todo.conversation_id,
+          todoId,
+          firstCoreTime
+        );
+        prevOtherTodoTime = Number((boundary && boundary.t) || 0);
+      }
+      const filtered = ordered.filter((row) => {
+        if (row.relation !== 'context') return true;
+        if (Number(row.belongsOtherTodo || 0) === 1) return false;
+        if (prevOtherTodoTime > 0 && Number(row.sentTime || 0) <= prevOtherTodoTime) return false;
+        return true;
+      });
+      const finalRows = filtered.length ? filtered : ordered;
+      return finalRows.map((row) => ({
         uid: row.uid,
+        relation: row.relation || 'source',
         from: Number(row.direction) === 1 ? '我' : row.senderName || '',
         text: String(row.text || '').slice(0, 500),
         sentTime: row.sentTime
       }));
     }
-    const todo = this.store.get('SELECT conversation_id FROM todos WHERE id = ?', todoId);
     return todo ? this.recentMessages(todo.conversation_id, 20) : [];
   }
 

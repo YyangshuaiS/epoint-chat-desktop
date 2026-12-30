@@ -289,6 +289,49 @@ const llmBefore = llm.calls;
 await investigator.start(E.todoId);
 check('启动目录失效改用内置', llm.calls, llmBefore + 1);
 
+// ---- 排查上下文隔离：剔除跨话题前文 & 归属其他事项的前文，并标记 [本事项]/[参考前文] ----
+{
+  const nowMs = Date.now();
+  const convId = '1_iso_conv';
+  store.run(
+    "INSERT INTO conversations (id, conversation_type, target_id, title, unread, is_top, notification_status, last_msg_time, updated_at) VALUES (?, 1, 'iso', '魏爱文', 0, 0, 0, ?, ?)",
+    convId, nowMs, nowMs
+  );
+  const addMsg = (uid, text, t) => {
+    store.run(
+      "INSERT INTO messages (message_uid, message_id, conversation_id, sender_id, sender_name, direction, message_type, content_raw, content_text, sent_time, is_read, raw_json, mentioned_ids, mentioned_all, refer_user_id, synced_at) VALUES (?, 1, ?, 'u_wei', '魏爱文', 2, 'TextMessage', '{}', ?, ?, 1, '{}', '', 0, '', ?)",
+      uid, convId, text, t, nowMs
+    );
+  };
+  addMsg('iso-old-sso', '加到中心端 sso 免登录里', nowMs - 30 * 60000);
+  addMsg('iso-other-core', 'webofficeaction 配一下', nowMs - 5 * 60000);
+  addMsg('iso-near-ctx', '国土 select a.DiKuaiBianHao from TDJY_TuDiInfo a', nowMs - 2 * 60000);
+  addMsg('iso-main-sql', '查土地和产权的 交易数据的', nowMs - 1 * 60000);
+
+  store.run(
+    "INSERT INTO todos (id, conversation_id, title, summary, project_id, category, priority, status, ask, confidence, source_msg_uids, created_at, updated_at, topic_key, responsibility, first_source_at, last_activity_at, needs_action_since, analysis_status, version, notification_status, last_message_uid, anchor_message_uid, request_index) VALUES ('todo-sso', ?, '配置SSO免登录', 'sso', 'p1', 'ops', 'normal', 'open', '', 0.9, '[\"iso-other-core\"]', ?, ?, 'k-sso', 'direct', ?, ?, ?, 'idle', 1, 0, 'iso-other-core', 'iso-other-core', 0)",
+    convId, nowMs, nowMs, nowMs - 5 * 60000, nowMs - 5 * 60000, nowMs - 5 * 60000
+  );
+  store.run("INSERT INTO todo_messages (todo_id, message_uid, relation, sent_time, created_at) VALUES ('todo-sso', 'iso-other-core', 'source', ?, ?)", nowMs - 5 * 60000, nowMs);
+
+  store.run(
+    "INSERT INTO todos (id, conversation_id, title, summary, project_id, category, priority, status, ask, confidence, source_msg_uids, created_at, updated_at, topic_key, responsibility, first_source_at, last_activity_at, needs_action_since, analysis_status, version, notification_status, last_message_uid, anchor_message_uid, request_index) VALUES ('todo-sql', ?, '查土地和产权交易数据', 'sql', 'p1', 'other', 'normal', 'open', '', 0.9, '[\"iso-main-sql\"]', ?, ?, 'k-sql', 'direct', ?, ?, ?, 'idle', 1, 0, 'iso-main-sql', 'iso-main-sql', 0)",
+    convId, nowMs, nowMs, nowMs - 1 * 60000, nowMs - 1 * 60000, nowMs - 1 * 60000
+  );
+  store.run("INSERT INTO todo_messages (todo_id, message_uid, relation, sent_time, created_at) VALUES ('todo-sql', 'iso-old-sso', 'context', ?, ?)", nowMs - 30 * 60000, nowMs);
+  store.run("INSERT INTO todo_messages (todo_id, message_uid, relation, sent_time, created_at) VALUES ('todo-sql', 'iso-other-core', 'context', ?, ?)", nowMs - 5 * 60000, nowMs);
+  store.run("INSERT INTO todo_messages (todo_id, message_uid, relation, sent_time, created_at) VALUES ('todo-sql', 'iso-near-ctx', 'context', ?, ?)", nowMs - 2 * 60000, nowMs);
+  store.run("INSERT INTO todo_messages (todo_id, message_uid, relation, sent_time, created_at) VALUES ('todo-sql', 'iso-main-sql', 'source', ?, ?)", nowMs - 1 * 60000, nowMs);
+
+  const isoMsgs = caseRunner.todoMessages('todo-sql');
+  const isoUids = isoMsgs.map((m) => m.uid);
+  check('排查剔除 30 分钟前的无关旧前文', isoUids.includes('iso-old-sso'), false);
+  check('排查剔除属于其他独立事项核心消息的前文', isoUids.includes('iso-other-core'), false);
+  check('排查保留 15 分钟内同话题参考前文与本事项核心消息', isoUids, ['iso-near-ctx', 'iso-main-sql']);
+  const agentPrompt = buildAgentPrompt({ card: '事项：查土地和产权交易数据', messages: isoMsgs, asked: [] });
+  check('Agent 提示词区分标注 [参考前文] 与 [本事项]', agentPrompt.includes('[参考前文]') && agentPrompt.includes('[本事项]'), true);
+}
+
 for (const target of [root, dir]) {
   try { rmSync(target, { recursive: true, force: true }); } catch { /* Windows 句柄占用时忽略 */ }
 }

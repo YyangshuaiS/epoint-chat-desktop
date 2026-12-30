@@ -148,7 +148,7 @@ function MessageBubbleContent({
           {quoteHead}
         </div>
       ) : null}
-      <div className="text-[13px] leading-relaxed whitespace-pre-wrap break-words">
+      <div className="text-[13px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
         {renderInline(bodyText || raw)}
       </div>
     </div>
@@ -259,7 +259,7 @@ export function ChatBubbleList({
                 </div>
               )}
 
-              <div className={`max-w-[74%] flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}>
+              <div className={`max-w-[74%] min-w-0 flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}>
                 {!sameGroup ? (
                   <div
                     className={`flex items-center gap-2 mb-1 text-[11px] ${isSelf ? 'flex-row-reverse' : ''}`}
@@ -281,7 +281,7 @@ export function ChatBubbleList({
                 ) : null}
 
                 <div
-                  className={`px-3.5 py-2 rounded-2xl shadow-xs ${
+                  className={`max-w-full min-w-0 px-3.5 py-2 rounded-2xl shadow-xs ${
                     isSelf ? 'rounded-tr-sm text-white' : 'rounded-tl-sm border'
                   }`}
                   style={

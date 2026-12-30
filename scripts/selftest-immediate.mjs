@@ -140,6 +140,21 @@ row = store.get('SELECT decision FROM message_analysis WHERE message_uid = ?', u
 check('已定性消息保持原终态', row.decision, 'attention');
 check('不重复调用模型', llm.calls - callsBefore, 0);
 
+// 用例 6：syncFirst=true 会先触发一次增量同步，再立即分析新入库消息
+let syncCalls = 0;
+syncer.run = async ({ incremental }) => {
+  syncCalls += 1;
+  if (incremental) {
+    addConversation('1_c5', 1);
+    addMessage('1_c5', '你写我那个sql', now);
+  }
+  return { added: 1 };
+};
+result = await todos.scan({ immediate: true, syncFirst: true });
+check('syncFirst 触发了一次增量同步', syncCalls, 1);
+check('syncFirst 返回同步条数', result.synced, 1);
+check('syncFirst 同步到的私聊指令立刻建卡', result.created, 1);
+
 store.close();
 rmSync(dir, { recursive: true, force: true });
 console.log(`\n共 ${failures} 项失败`);
